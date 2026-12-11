@@ -266,8 +266,7 @@ class Setup:
             )
         if not res.ok:
             print(res.err, file=sys.stderr)
-            self.record(f"镜像 {tag}", True, "构建失败")
-            return
+            raise RuntimeError(f"镜像 {tag} 构建失败，setup 中止")
         self.record(f"镜像 {tag}", True, "已构建")
 
     def ensure_bridge_unit(self) -> None:

@@ -4,6 +4,7 @@ After=network-online.target
 
 [Container]
 Image=%(image)s
+Pull=never
 ContainerName=%(container)s
 PublishPort=127.0.0.1:%(port)d:44772
 Volume=%(project_dir)s:/projects

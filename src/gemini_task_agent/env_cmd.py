@@ -105,6 +105,14 @@ def cmd_new(cfg: Config, args) -> int:
     if not args.dry_run:
         require_root("gta new")
 
+    from .system import as_agent
+
+    if not args.dry_run and not as_agent(cfg, ["podman", "image", "exists", cfg.image]).ok:
+        raise SystemExit(
+            f"镜像 {cfg.image} 在 {cfg.agent_user} 的 rootless 存储里不存在。\n"
+            "先运行：sudo .venv/bin/gta setup   （或 setup --rebuild-image）"
+        )
+
     if Environment.path(cfg, args.name).exists():
         env = Environment.load(cfg, args.name)
         print(f"环境已存在: {env.name}（端口 {env.port}，key: {', '.join(k.id for k in env.active_keys) or '无'}）")
