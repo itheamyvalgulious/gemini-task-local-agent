@@ -134,6 +134,16 @@ def start_env(cfg: Config, name: str) -> None:
     systemctl_user(cfg, "start", name, check=True)
 
 
+def restart_env(cfg: Config, name: str) -> None:
+    """unit 文件变了（token verifier / 资源 / 设备）时必须 restart。
+
+    daemon-reload 只更新定义，已经在跑的 execd 还揣着旧的
+    EXECD_ACCESS_TOKEN，start 对运行中的 unit 是无操作。
+    """
+    systemctl_user(cfg, "daemon-reload", check=True)
+    systemctl_user(cfg, "restart", name, check=True)
+
+
 def stop_env(cfg: Config, name: str, disable: bool = False) -> None:
     systemctl_user(cfg, "stop", name)
     # disable 由调用方重写 unit（去掉 [Install]）+ daemon-reload 完成
@@ -162,7 +172,7 @@ def cmd_new(cfg: Config, args) -> int:
                 verifier = fix_token_verifier(cfg, env.name)
                 ensure_token_perms(cfg, env.name)
                 _write_unit(cfg, env, verifier)
-                start_env(cfg, env.name)
+                restart_env(cfg, env.name)
                 print("已确保服务启动；需要新私钥请用: sudo gta edit %s --regenerate-key" % env.name)
         return 0
 
