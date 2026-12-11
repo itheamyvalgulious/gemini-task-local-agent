@@ -1,13 +1,17 @@
 # MCP 模式
 
-同一个 8081 端口，与 REST bridge 二选一：
+同一个 8081 端口，三种模式可切换（`service_mode` 写在配置里，重启保持）：
 
 ```bash
-sudo .venv/bin/gta run --mode mcp       # 切 MCP 并重启服务（端点为 <BASE>/mcp）
-sudo .venv/bin/gta run --mode bridge    # 切回 REST 反代
+sudo .venv/bin/gta run --mode mcp       # 只开 MCP（端点为 <BASE>/mcp，REST 关闭）
+sudo .venv/bin/gta run --mode bridge    # 只开 REST 反代（/e/<env>/...）
+sudo .venv/bin/gta run --mode both      # 两者同时在线（同端口，互不影响）
 sudo .venv/bin/gta run                  # 不带参数：按配置中的 service_mode 启动
 .venv/bin/gta status                    # 显示当前 mode=
 ```
+
+`both` 时两个接口用同一批环境与隧道：REST 路径继续用 Ed25519 签名，
+`/mcp` 用 OAuth Bearer，互不干扰；`/healthz` 返回 `{"ok":true,"mode":"both"}`。
 
 模式写在 `/etc/gemini-task-agent/config.toml` 的 `service_mode`，重启后保持。
 隧道（Cloudflare / Tailscale Funnel）不用改，上游仍是 `127.0.0.1:8081`。

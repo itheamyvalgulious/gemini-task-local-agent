@@ -54,7 +54,7 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `gta new <name> [--image IMG] [--project DIR] [--cpus N] [--memory SIZE] [--pids N] [--render-node PATH] [--no-start] [--dry-run]` | 新建环境：分配回环端口（44801+）、生成 Ed25519 密钥对、生成 execd 令牌、渲染 Quadlet 并启动。同名重跑为幂等补启动（修正 verifier + 重写 unit + **restart**） | 是 |
 | `gta list [--json]` | 列出环境（状态、端口、GPU、有效 key 数） | 否 |
 | `gta edit <name> [--image/--cpus/--memory/--pids/--render-node/--device ...] [--enable\|--disable] [--regenerate-key] [--revoke-key KEY_ID]` | 修改环境属性并重启；轮换/吊销 key | 是 |
-| `gta run [--bridge-only] [--mode bridge\|mcp]` | 启动服务（默认顺带启动所有启用环境）；`--mode` 在 REST bridge 与 MCP 服务之间二选一（同端口，写入配置并重启） | 是 |
+| `gta run [--bridge-only] [--mode bridge\|mcp\|both]` | 启动服务（默认顺带启动所有启用环境）；`--mode` 在 REST bridge 与 MCP 服务之间二选一（同端口，写入配置并重启） | 是 |
 | `gta status` | bridge 状态、安装版本漂移提示、隧道状态、每个环境的状态/端口/key 数 | 否 |
 | `gta stop [--envs]` | 停止 bridge（`--envs` 连环境容器一起停） | 是 |
 | `gta upgrade [--repo DIR] [--no-restart]` | 把当前仓库增量发布到系统 venv（复制安装）并重启 bridge；改依赖时改用 `setup --force-venv` | 是 |
@@ -67,6 +67,23 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `gta tunnel ts-install [--proxy URL]` | 安装 Tailscale（官方 apt 源）并启动 `tailscaled` | 是 |
 | `gta tunnel ts-up [--hostname NAME]` | 登录 Tailscale（终端打印授权链接，浏览器完成；`--accept-dns=false`） | 是 |
 | `gta tunnel ts-serve [--port N]` | 开启 Tailscale Funnel：`https://<节点>.<tailnet>.ts.net` → 本机 bridge | 是 |
+
+### 服务模式（bridge / mcp / both）
+
+同一个 8081 端口、同一条隧道，三种模式切换（写进配置，重启用后保持）：
+
+| 模式 | REST (`/e/<env>/...`) | MCP (`/mcp` + `/oauth/*`) | 认证 |
+|---|---|---|---|
+| `bridge`（默认） | ✅ | ❌ | REST: Ed25519 签名 |
+| `mcp` | ❌ | ✅ | MCP: OAuth Bearer |
+| `both` | ✅ | ✅ | 各走各的，互不影响 |
+
+```bash
+sudo .venv/bin/gta run --mode both   # 两者同时在线（推荐）
+sudo .venv/bin/gta run --mode mcp    # 只开 MCP
+sudo .venv/bin/gta run --mode bridge # 只开 REST
+.venv/bin/gta status                 # 查看当前 mode=
+```
 
 MCP 模式工具：`exec_sync/async`、`job_status/list/kill`、`file_upload/download`（同步+异步）、`file_result`、`image_view`；认证走 MCP 原生 OAuth 2.1（`gta edit <env> --mcp-client` 签发 client_id/client_secret，换 Bearer token 后标准 MCP 客户端可直连），与 REST 的 Ed25519 签名互不通用，详见 [docs/MCP.md](docs/MCP.md)。
 

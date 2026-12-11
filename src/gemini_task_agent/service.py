@@ -21,22 +21,26 @@ def cmd_run(cfg: Config, args) -> int:
         for env in list_envs(cfg):
             if env.enabled:
                 systemctl_user(cfg, "start", env.name)
+    labels = {
+        "bridge": ("bridge", ""),
+        "mcp": ("MCP 服务", "/mcp（REST 关闭）"),
+        "both": ("bridge + MCP 服务", "REST(/e/<env>/) + /mcp 同时在线"),
+    }
     if mode:
         from .tunnel import persist
 
         persist(cfg, service_mode=mode)
         res = systemctl_system("restart", BRIDGE)
-        label = "MCP 服务" if mode == "mcp" else "bridge"
-        endpoint = "/mcp" if mode == "mcp" else ""
+        label, endpoint = labels[mode]
     else:
         res = systemctl_system("start", BRIDGE)
-        label = "MCP 服务" if cfg.service_mode == "mcp" else "bridge"
-        endpoint = "/mcp" if cfg.service_mode == "mcp" else ""
+        label, endpoint = labels.get(cfg.service_mode, labels["bridge"])
     if not res.ok:
         print(res.err.strip())
         return 1
+    suffix = f"（{endpoint}）" if endpoint else ""
     print(f"{label} 已启动（模式 {mode or cfg.service_mode}）: "
-          f"http://{cfg.bridge_host}:{cfg.bridge_port}{endpoint}")
+          f"http://{cfg.bridge_host}:{cfg.bridge_port}{suffix}")
     return 0
 
 
