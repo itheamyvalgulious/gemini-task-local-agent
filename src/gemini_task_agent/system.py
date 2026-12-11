@@ -126,6 +126,9 @@ def podman(cfg: Config, *args: str, check: bool = False) -> Result:
 def container_state(cfg: Config, name: str) -> str:
     res = as_agent(cfg, ["podman", "inspect", "--format", "{{.State.Status}}", name], noninteractive=True)
     if not res.ok:
+        err = (res.err or "").lower()
+        if "password" in err or "sudo" in err or "terminal" in err:
+            return "unknown"  # 无免密 sudo，无法查询
         return "absent"
     return res.out.strip() or "unknown"
 

@@ -67,8 +67,23 @@ def generate_token(cfg: Config, name: str) -> str:
     (d / "token.verifier").chmod(0o640)
     plain_file = d / "token"
     plain_file.write_text(plain + "\n")
-    plain_file.chmod(0o600)
+    plain_file.chmod(0o640)
     return verifier
+
+
+def ensure_token_perms(cfg: Config, name: str) -> None:
+    """bridge 以 agent_user 运行，需要能读 token；verifier 只给 systemd 读取。"""
+    pw = pwd.getpwnam(cfg.agent_user)
+    d = cfg.envs_dir / name
+    try:
+        shutil.chown(d, user=pw.pw_name, group=pw.pw_gid)
+    except Exception:
+        pass
+    for fname, mode in (("token", 0o640), ("token.verifier", 0o644)):
+        f = d / fname
+        if f.is_file():
+            shutil.chown(f, user=pw.pw_name, group=pw.pw_gid)
+            f.chmod(mode)
 
 
 def _chown_agent(cfg: Config, path: Path) -> None:
@@ -119,6 +134,7 @@ def cmd_new(cfg: Config, args) -> int:
         if not args.no_start:
             verifier = (cfg.envs_dir / env.name / "token.verifier")
             if verifier.is_file():
+                ensure_token_perms(cfg, env.name)
                 _write_unit(cfg, env, verifier.read_text().strip())
                 start_env(cfg, env.name)
                 print("已确保服务启动；需要新私钥请用: sudo gta edit %s --regenerate-key" % env.name)
@@ -163,6 +179,7 @@ def cmd_new(cfg: Config, args) -> int:
 
     env.save(cfg)
     verifier = generate_token(cfg, env.name)
+    ensure_token_perms(cfg, env.name)
     _write_unit(cfg, env, verifier)
 
     if not args.no_start:

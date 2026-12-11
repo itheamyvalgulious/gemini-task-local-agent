@@ -14,7 +14,13 @@ class _Upstream(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("content-length", "0"))
         body = self.rfile.read(length)
-        payload = json.dumps({"echo": body.decode(), "path": self.path}).encode()
+        payload = json.dumps(
+            {
+                "echo": body.decode(),
+                "path": self.path,
+                "token": self.headers.get("X-EXECD-ACCESS-TOKEN"),
+            }
+        ).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(payload)))
@@ -35,6 +41,7 @@ def env_setup(tmp_path, monkeypatch):
     envs = state / "envs" / "demo"
     envs.mkdir(parents=True)
     (state / "bridge").mkdir(parents=True)
+    (envs / "token").write_text("test-token\n")
 
     priv, pub = keys.new_keypair()
     kid = keys.key_id(pub, "demo", ts=0)
@@ -86,6 +93,7 @@ def test_signed_request_passes(env_setup):
     resp = asyncio.run(go())
     assert resp.status_code == 200
     assert resp.json()["echo"] == body.decode()
+    assert resp.json()["token"] == "test-token"
 
 
 def test_replay_rejected(env_setup):

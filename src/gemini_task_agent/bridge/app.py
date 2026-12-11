@@ -146,11 +146,15 @@ async def proxy(env_name: str, path: str, request: Request) -> Response:
         return _deny()
 
     upstream = f"http://127.0.0.1:{env.port}/{path}"
+    token_file = cfg.envs_dir / env.name / "token"
+    if not token_file.is_file():
+        return JSONResponse({"error": "sandbox token missing"}, status_code=500)
     headers = {
         k: v
         for k, v in request.headers.items()
         if k.lower() not in {"host", "x-client-id", "x-timestamp", "x-nonce", "x-sig", "content-length"}
     }
+    headers["X-EXECD-ACCESS-TOKEN"] = token_file.read_text().strip()
     try:
         req = _client.build_request(request.method, upstream, headers=headers, content=body, params=request.query_params)
         resp = await _client.send(req, stream=True)
