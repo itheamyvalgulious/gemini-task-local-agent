@@ -1,0 +1,23 @@
+[Unit]
+Description=Gemini Task agent environment %(name)s
+After=network-online.target
+
+[Container]
+Image=%(image)s
+ContainerName=%(container)s
+PublishPort=127.0.0.1:%(port)d:44772
+Volume=%(project_dir)s:/projects:Z
+Volume=%(container)s-cache:/cache
+AddDevice=%(device)s
+Environment=WLR_BACKENDS=headless
+Environment=WLR_RENDERER=gles2
+Environment=WLR_RENDER_DRM_DEVICE=%(render_node)s
+Environment=XDG_RUNTIME_DIR=/run/xdg
+Environment=EXECD_ACCESS_TOKEN=%(token)s
+PidsLimit=%(pids)d
+Memory=%(memory)s
+NoNewPrivileges=true
+PodmanArgs=--cpus=%(cpus)s
+
+[Install]
+WantedBy=default.target
