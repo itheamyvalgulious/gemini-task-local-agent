@@ -31,11 +31,21 @@ class Step:
 
 
 class Setup:
-    def __init__(self, cfg: Config, dry_run: bool = False, editable: bool = False, force_venv: bool = False):
+    def __init__(
+        self,
+        cfg: Config,
+        dry_run: bool = False,
+        editable: bool = False,
+        force_venv: bool = False,
+        skip_image: bool = False,
+        rebuild_image: bool = False,
+    ):
         self.cfg = cfg
         self.dry_run = dry_run
         self.editable = editable
         self.force_venv = force_venv
+        self.skip_image = skip_image
+        self.rebuild_image = rebuild_image
         self.steps: list[Step] = []
 
     def record(self, name: str, changed: bool, message: str = "") -> None:
@@ -65,6 +75,7 @@ class Setup:
         self.ensure_config()
         self.ensure_cdi_patch()
         self.ensure_venv()
+        self.ensure_image()
         self.ensure_bridge_unit()
         self.summary()
         return 0
@@ -204,6 +215,51 @@ class Setup:
             record_build(venv, src_root, mode=mode)
         self.record("bridge venv", True, f"{venv} ({mode})")
 
+    def ensure_image(self) -> None:
+        """用 agent_user 身份构建 agent-dev 镜像（rootless 存储按用户隔离）。"""
+        from .system import as_agent
+
+        tag = self.cfg.image
+        if self.skip_image:
+            self.record(f"镜像 {tag}", False, "按参数跳过")
+            return
+
+        if not self.dry_run and as_agent(self.cfg, ["podman", "image", "exists", tag]).ok and not self.rebuild_image:
+            self.record(f"镜像 {tag}", False, "已存在")
+            return
+
+        src = Path(__file__).resolve().parents[2] / "image"
+        if not src.is_dir():
+            self.record(f"镜像 {tag}", False, f"缺少构建目录 {src}")
+            return
+
+        if self.dry_run:
+            self.record(f"镜像 {tag}", True, f"将由 {self.cfg.agent_user} 构建")
+            return
+
+        # 复制到 agent_user 可读的临时目录，避免仓库在私有家目录下时构建失败
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="gta-build-") as tmp:
+            ctx = Path(tmp) / "image"
+            shutil.copytree(src, ctx)
+            for root, dirs, files in os.walk(ctx):
+                Path(root).chmod(0o755)
+                for d in dirs:
+                    (Path(root) / d).chmod(0o755)
+                for f in files:
+                    (Path(root) / f).chmod(0o644)
+
+            res = as_agent(
+                self.cfg,
+                ["podman", "build", "--network=host", "-t", tag, str(ctx)],
+            )
+        if not res.ok:
+            print(res.err, file=sys.stderr)
+            self.record(f"镜像 {tag}", True, "构建失败")
+            return
+        self.record(f"镜像 {tag}", True, "已构建")
+
     def ensure_bridge_unit(self) -> None:
         mounts = ""
         if self.editable:
@@ -239,5 +295,7 @@ def cmd_setup(cfg: Config, args) -> int:
         dry_run=args.dry_run,
         editable=getattr(args, "editable", False),
         force_venv=getattr(args, "force_venv", False),
+        skip_image=getattr(args, "skip_image", False),
+        rebuild_image=getattr(args, "rebuild_image", False),
     )
     return setup.run_all()

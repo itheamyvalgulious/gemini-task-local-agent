@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--editable", action="store_true", help="bridge venv 用 editable 安装（仅开发；依赖仓库路径不变）")
     s.add_argument("--force-venv", action="store_true", help="重建 /opt/gemini-task-agent/venv")
+    s.add_argument("--skip-image", action="store_true", help="不构建容器镜像")
+    s.add_argument("--rebuild-image", action="store_true", help="强制重新构建容器镜像")
     s.set_defaults(func=setup_cmd.cmd_setup)
 
     n = sub.add_parser("new", help="创建新环境并生成 Ed25519 密钥对（需要 root）")

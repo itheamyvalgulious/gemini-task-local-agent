@@ -1,3 +1,6 @@
+> 推荐路径：装好 CLI 后直接 `sudo .venv/bin/gta setup`，§1–§4 会全部自动完成
+> （含以 agentdev 身份构建镜像）。下面的手工步骤仅用于排障或理解内部行为。
+
 # 部署与验收（BOOTSTRAP）
 
 目标：在本机建立 `agentdev` 专用账户，跑一个 rootless Podman 长效容器，容器内有

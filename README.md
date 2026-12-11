@@ -18,13 +18,14 @@ pip install -e '.[bridge]'
 ## 命令
 
 ```bash
-sudo gta setup                  # 幂等：建账户、收权限、装 CDI 补丁、装 bridge 服务
+sudo gta setup                  # 幂等：建账户、收权限、装 CDI 补丁、构建镜像、装 bridge 服务
 sudo gta new proj-a             # 建环境，生成 Ed25519 密钥对并输出私钥路径
 gta list                        # 列出环境
 sudo gta edit proj-a --cpus 6   # 改属性 / --regenerate-key / --disable
 sudo gta run                    # 启动 bridge（顺带启动启用的环境）
-gta status                      # bridge + 环境状态
+gta status                      # bridge + 环境状态（含安装版本漂移提示）
 sudo gta stop --envs            # 停止
+sudo gta upgrade                # 改完仓库后增量发布并重启 bridge
 ```
 
 `setup` 每一步都是"先检查再改"，重复执行安全；`new` 失败不会留下半成品（密钥最后落盘）。
@@ -37,6 +38,7 @@ src/gemini_task_agent/
   setup_cmd.py    幂等宿主配置
   env_cmd.py      new/list/edit
   service.py      run/status/stop
+  upgrade.py      增量发布与版本/源码漂移检测
   keys.py         Ed25519 生成、签名、key_id
   state.py        环境元数据（只含公钥）
   system.py       sudo -u agentdev 执行 podman/systemctl

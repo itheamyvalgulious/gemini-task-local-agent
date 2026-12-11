@@ -25,15 +25,36 @@ class Result:
         return self.code == 0
 
 
-def run(cmd: list[str], *, check: bool = False, env: dict | None = None, input: str | None = None) -> Result:
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        env={**os.environ, **(env or {})},
-        input=input,
-    )
-    res = Result(proc.returncode, proc.stdout, proc.stderr)
+def run(
+    cmd: list[str],
+    *,
+    check: bool = False,
+    env: dict | None = None,
+    input: str | None = None,
+    stream: bool = False,
+) -> Result:
+    full_env = {**os.environ, **(env or {})}
+    if stream:
+        import sys
+
+        lines: list[str] = []
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, env=full_env, stdin=subprocess.PIPE if input else None,
+        )
+        if input:
+            proc.stdin.write(input)
+            proc.stdin.close()
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            lines.append(line)
+        proc.wait()
+        out = "".join(lines)
+        res = Result(proc.returncode, out, "")
+    else:
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=full_env, input=input)
+        res = Result(proc.returncode, proc.stdout, proc.stderr)
     if check and not res.ok:
         raise RuntimeError(f"命令失败 ({res.code}): {' '.join(shlex.quote(c) for c in cmd)}\n{res.err.strip()}")
     return res
