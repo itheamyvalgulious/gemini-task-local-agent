@@ -1,5 +1,7 @@
 # 云端调用（Task VM 侧）
 
+> 给远程 AI 直接看的完整操作手册见 [REMOTE_AI_SKILL.md](REMOTE_AI_SKILL.md)（签名、命令、文件、图片、图形环境全套）。
+
 `gta new <env>` 会输出：
 
 ```json
@@ -31,7 +33,8 @@ headers: X-Client-Id, X-Timestamp, X-Nonce, X-Sig(base64)
 import base64, hashlib, secrets, time
 from cryptography.hazmat.primitives import serialization
 
-key = serialization.load_pem_private_key(open("~/.gta/key.pem", "rb").read(), None)
+import os
+key = serialization.load_pem_private_key(open(os.path.expanduser("~/.gta/key.pem"), "rb").read(), None)
 
 def headers(method, path, body, key_id):
     ts, nonce = str(int(time.time())), secrets.token_hex(16)

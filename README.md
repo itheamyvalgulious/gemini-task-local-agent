@@ -142,3 +142,4 @@ podman build --network=host -t localhost/agent-dev:latest image/
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 完整设计（背景、架构、安全、里程碑）
 - [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md) — 手工部署/排障细节（推荐路径以 README 为准）
 - [docs/CLIENT.md](docs/CLIENT.md) — 云端签名与调用、图形环境示例
+- [docs/REMOTE_AI_SKILL.md](docs/REMOTE_AI_SKILL.md) — 给远程 AI 的操作手册（命令/文件/图片/图形全套接口，含可直接运行的 client.py）
