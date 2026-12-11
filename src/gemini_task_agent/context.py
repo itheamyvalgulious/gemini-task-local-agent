@@ -51,6 +51,7 @@ class Config:
     tunnel_name: str = "gta"
     tunnel_hostname: str = ""
     tunnel_id: str = ""
+    tunnel_mode: str = ""   # "" | "named" | "quick"
 
     @property
     def envs_dir(self) -> Path:

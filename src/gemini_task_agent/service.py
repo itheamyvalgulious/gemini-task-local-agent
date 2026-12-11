@@ -57,11 +57,17 @@ def cmd_status(cfg: Config, args) -> int:
         from . import tunnel
 
         cf = tunnel.cloudflared()
-        state = "未安装" if not cf else systemctl_system("is-active", "cloudflared").out.strip()
-        if cfg.tunnel_hostname:
-            print(f"tunnel : {state}  https://{cfg.tunnel_hostname}")
+        if not cf:
+            print("tunnel : 未安装")
         else:
-            print(f"tunnel : {state}  （未配置，gta tunnel setup --hostname <域名>）")
+            quick = systemctl_system("is-active", "cloudflared-quick").out.strip()
+            named = systemctl_system("is-active", "cloudflared").out.strip()
+            if quick == "active":
+                print(f"tunnel : quick  https://{tunnel.quick_url() or '(获取中)'}")
+            elif named == "active":
+                print(f"tunnel : named  https://{cfg.tunnel_hostname}")
+            else:
+                print("tunnel : 未运行  （gta tunnel quick 或 gta tunnel setup --hostname <域名>）")
     except Exception:
         pass
 

@@ -203,7 +203,22 @@ wlrctl pointer move 640 360
 
 ## 7. 公网入口（Cloudflare Tunnel）
 
-只需要人工做两件事，其余由 CLI 完成。
+两种模式，按有没有域名选：
+
+### A. 无域名：随机地址（最快）
+
+```bash
+sudo .venv/bin/gta tunnel install --proxy http://127.0.0.1:7892
+sudo .venv/bin/gta tunnel quick
+```
+
+会输出 `https://xxxx.trycloudflare.com`，并写入配置文件。
+注意：服务重启后地址会变，用 `gta tunnel status` 查看当前值。
+这种方式不需要登录、不需要域名，适合先跑通链路。
+
+### B. 有域名：固定地址
+
+需要人工做两件事，其余由 CLI 完成。
 
 ```bash
 # 1) 安装 cloudflared（外网源，建议走下载代理）

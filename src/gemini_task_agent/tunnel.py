@@ -1,26 +1,29 @@
-"""Cloudflare Tunnel：把 bridge 以固定域名暴露到公网。
+"""Cloudflare Tunnel：两种模式。
 
-人工步骤只有两个：
-  1. 安装 cloudflared（gta tunnel install）
-  2. 浏览器登录授权（gta tunnel login）
-其余（建隧道、绑 DNS、写配置、装 systemd、启动）全部自动。
+- 有域名：`gta tunnel setup --hostname agent.example.com` → 固定域名（Named Tunnel）
+- 无域名：`gta tunnel quick` → `*.trycloudflare.com` 随机地址（重启会变）
+
+人工步骤：安装（gta tunnel install）与浏览器登录（仅 Named 模式需要）。
 """
 
 from __future__ import annotations
 
 import json
+import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from .context import Config, config_path, invoking_user, require_root
+from .context import Config, config_path, invoking_user, require_root, state_dir
 from .system import run, systemctl_system
 
 CFG_DIR = Path("/etc/gemini-task-agent/tunnel")
 CF_CONFIG = Path("/etc/cloudflared/config.yml")
 UNIT = Path("/etc/systemd/system/cloudflared.service")
-BRIDGE_UNIT = "gemini-task-bridge"
+QUICK_UNIT = Path("/etc/systemd/system/cloudflared-quick.service")
+QUICK_METRICS = "127.0.0.1:20241"
 
 
 def cloudflared() -> str | None:
@@ -31,9 +34,76 @@ def cert_path() -> Path:
     return Path(invoking_user().pw_dir) / ".cloudflared/cert.pem"
 
 
-def as_user(*args: str) -> subprocess.CompletedProcess:
-    user = invoking_user().pw_name
-    return run(["sudo", "-u", user, *args])
+def as_user(*args: str):
+    return run(["sudo", "-u", invoking_user().pw_name, *args])
+
+
+def quick_url_file() -> Path:
+    return state_dir() / "bridge" / "quick_url.txt"
+
+
+# ------------------------------------------------------------------ install
+
+
+def _fetch(url: str, dest: Path, proxy: str) -> tuple[bool, str]:
+    attempts = [["curl", "-fsSL", "-o", str(dest), url]]
+    if proxy:
+        attempts.append(["curl", "-x", proxy, "-fsSL", "-o", str(dest), url])
+    else:
+        attempts.append(["curl", "-x", "http://127.0.0.1:7892", "-fsSL", "-o", str(dest), url])
+    err = ""
+    for cmd in attempts:
+        res = run(cmd)
+        if res.ok:
+            return True, ""
+        err = res.err.strip()
+    return False, err
+
+
+def _install(cfg: Config, args) -> int:
+    require_root("gta tunnel install")
+    if cf := cloudflared():
+        print(f"cloudflared 已安装: {cf}")
+        return 0
+
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    if not arch:
+        raise SystemExit(f"不支持的架构: {platform.machine()}")
+
+    url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}.deb"
+    dest = Path("/tmp/cloudflared.deb")
+    print(f"下载 {url}")
+    ok, err = _fetch(url, dest, args.proxy)
+    if not ok:
+        print(f"下载失败: {err}", file=sys.stderr)
+        return 1
+
+    res = run(["dpkg", "-i", str(dest)])
+    if not res.ok:
+        print(res.err, file=sys.stderr)
+        return 1
+    dest.unlink(missing_ok=True)
+    print("cloudflared 安装完成")
+    return 0
+
+
+def _login(cfg: Config, args) -> int:
+    cf = cloudflared()
+    if not cf:
+        raise SystemExit("cloudflared 未安装，先运行 gta tunnel install")
+    if cert_path().is_file() and not args.force:
+        print(f"已有授权证书: {cert_path()}（如需重新授权加 --force）")
+        return 0
+    print("即将以你的身份运行 cloudflared tunnel login，浏览器里选择域名并授权。")
+    res = run(["sudo", "-u", invoking_user().pw_name, cf, "tunnel", "login"])
+    if res.out:
+        print(res.out)
+    if res.err:
+        print(res.err, file=sys.stderr)
+    return res.code
+
+
+# ------------------------------------------------------------------ named tunnel
 
 
 def tunnel_list() -> list[dict]:
@@ -51,10 +121,7 @@ def tunnel_list() -> list[dict]:
 
 
 def find_tunnel(name: str) -> dict | None:
-    for t in tunnel_list():
-        if t.get("name") == name:
-            return t
-    return None
+    return next((t for t in tunnel_list() if t.get("name") == name), None)
 
 
 def write_config(cfg: Config, tunnel_id: str, creds: Path, hostname: str) -> None:
@@ -96,16 +163,49 @@ def write_unit() -> None:
     UNIT.write_text(text)
 
 
-def persist(cfg: Config, name: str, hostname: str, tunnel_id: str) -> None:
-    """把隧道信息写进配置文件（保留其他字段）。"""
-    values = {
-        "tunnel_name": name,
-        "tunnel_hostname": hostname,
-        "tunnel_id": tunnel_id,
-    }
+def write_quick_unit(cfg: Config) -> None:
+    cf = cloudflared() or "/usr/bin/cloudflared"
+    text = (
+        "[Unit]\n"
+        "Description=Cloudflare Quick Tunnel for gemini-task-agent\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"ExecStart={cf} --no-autoupdate --metrics {QUICK_METRICS} "
+        f"tunnel --url http://{cfg.bridge_host}:{cfg.bridge_port}\n"
+        "Restart=always\n"
+        "RestartSec=2\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+    if QUICK_UNIT.is_file() and QUICK_UNIT.read_text() == text:
+        return
+    QUICK_UNIT.write_text(text)
+
+
+def quick_url() -> str | None:
+    """从 cloudflared 的 metrics 端点读取当前随机域名。"""
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(f"http://{QUICK_METRICS}/quicktunnel", timeout=2) as r:
+            data = json.loads(r.read().decode())
+        host = data.get("hostname")
+        if host:
+            f = quick_url_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(host + "\n")
+            return host
+    except Exception:
+        pass
+    f = quick_url_file()
+    return f.read_text().strip() if f.is_file() else None
+
+
+def persist(cfg: Config, **values: str) -> None:
     path = config_path()
-    lines = []
-    seen = set()
+    lines, seen = [], set()
     if path.is_file():
         for line in path.read_text().splitlines():
             key = line.split("=", 1)[0].strip()
@@ -125,76 +225,14 @@ def persist(cfg: Config, name: str, hostname: str, tunnel_id: str) -> None:
 
 
 def cmd_tunnel(cfg: Config, args) -> int:
-    action = args.action
-    if action == "install":
-        return _install(cfg, args)
-    if action == "login":
-        return _login(cfg, args)
-    if action == "setup":
-        return _setup(cfg, args)
-    if action == "status":
-        return _status(cfg, args)
-    if action == "uninstall":
-        return _uninstall(cfg, args)
-    raise SystemExit(f"未知动作: {action}")
-
-
-def _install(cfg: Config, args) -> int:
-    require_root("gta tunnel install")
-    if cloudflared():
-        print(f"cloudflared 已安装: {cloudflared()}")
-        return 0
-
-    proxy = args.proxy or ""
-    apt = ["apt-get"]
-    if proxy:
-        apt = ["apt-get", "-o", f"Acquire::http::Proxy={proxy}", "-o", f"Acquire::https::Proxy={proxy}"]
-
-    run(["install", "-d", "-m", "0755", "/usr/share/keyrings"])
-    curl = ["curl", "-fsSL"]
-    if proxy:
-        curl = ["curl", "-x", proxy, "-fsSL"]
-    key = subprocess.run(
-        [*curl, "https://pkg.cloudflare.com/cloudflare-main.gpg"],
-        capture_output=True,
-    )
-    if key.returncode != 0:
-        print("下载 Cloudflare GPG key 失败", file=sys.stderr)
-        return 1
-    gpg = subprocess.run(["gpg", "--dearmor", "-o", "/usr/share/keyrings/cloudflare-main.gpg"], input=key.stdout)
-    if gpg.returncode != 0:
-        return 1
-
-    Path("/etc/apt/sources.list.d/cloudflared.list").write_text(
-        "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main\n"
-    )
-    res = run([*apt, "update"])
-    if not res.ok:
-        print(res.err)
-        return 1
-    res = run([*apt, "install", "-y", "cloudflared"])
-    if not res.ok:
-        print(res.err)
-        return 1
-    print("cloudflared 安装完成")
-    return 0
-
-
-def _login(cfg: Config, args) -> int:
-    cf = cloudflared()
-    if not cf:
-        raise SystemExit("cloudflared 未安装，先运行 gta tunnel install")
-    if cert_path().is_file() and not args.force:
-        print(f"已有授权证书: {cert_path()}（如需重新授权加 --force）")
-        return 0
-    user = invoking_user().pw_name
-    print("即将以你的身份运行 cloudflared tunnel login，浏览器里选择你的域名并授权。")
-    res = run(["sudo", "-u", user, cf, "tunnel", "login"])
-    if res.out:
-        print(res.out)
-    if res.err:
-        print(res.err, file=sys.stderr)
-    return res.code
+    return {
+        "install": _install,
+        "login": _login,
+        "setup": _setup,
+        "quick": _quick,
+        "status": _status,
+        "uninstall": _uninstall,
+    }[args.action](cfg, args)
 
 
 def _setup(cfg: Config, args) -> int:
@@ -231,45 +269,73 @@ def _setup(cfg: Config, args) -> int:
     creds = Path(invoking_user().pw_dir) / f".cloudflared/{tunnel_id}.json"
     write_config(cfg, tunnel_id, creds, hostname)
     write_unit()
-    persist(cfg, name, hostname, tunnel_id)
+    persist(cfg, tunnel_name=name, tunnel_hostname=hostname, tunnel_id=tunnel_id, tunnel_mode="named")
 
     systemctl_system("daemon-reload")
     systemctl_system("enable", "--now", "cloudflared")
 
     print("\n隧道已配置：")
+    print(f"  模式    : named")
     print(f"  隧道    : {name} ({tunnel_id})")
     print(f"  域名    : https://{hostname}")
     print(f"  上游    : http://{cfg.bridge_host}:{cfg.bridge_port}")
-    print(f"  配置    : {CF_CONFIG}")
-    print("\n验证：curl https://%s/healthz" % hostname)
+    print(f"\n验证：curl https://{hostname}/healthz")
+    return 0
+
+
+def _quick(cfg: Config, args) -> int:
+    require_root("gta tunnel quick")
+    cf = cloudflared()
+    if not cf:
+        raise SystemExit("cloudflared 未安装，先运行 gta tunnel install")
+
+    write_quick_unit(cfg)
+    systemctl_system("daemon-reload")
+    systemctl_system("enable", "--now", "cloudflared-quick")
+
+    print("等待 Cloudflare 分配随机地址（最长 30 秒）...")
+    host = None
+    for _ in range(30):
+        time.sleep(1)
+        host = quick_url()
+        if host:
+            break
+    if not host:
+        print("还没拿到地址，稍后用 gta tunnel status 查看，或查 journalctl -u cloudflared-quick", file=sys.stderr)
+        return 1
+
+    persist(cfg, tunnel_mode="quick", tunnel_hostname=host)
+    print("\n随机隧道已启动：")
+    print(f"  地址    : https://{host}")
+    print(f"  上游    : http://{cfg.bridge_host}:{cfg.bridge_port}")
+    print("  注意    : 重启服务后地址会变化，用 gta tunnel status 查看当前值")
     return 0
 
 
 def _status(cfg: Config, args) -> int:
     cf = cloudflared()
     print(f"cloudflared : {cf or '未安装'}")
-    print(f"证书        : {cert_path() if cert_path().is_file() else '未登录'}")
     if not cf:
         return 0
-    tunnel = find_tunnel(cfg.tunnel_name)
-    if tunnel:
-        print(f"隧道        : {tunnel.get('name')} ({tunnel.get('id') or tunnel.get('uuid')})")
-    else:
-        print(f"隧道        : {cfg.tunnel_name} 不存在")
-    print(f"配置        : {CF_CONFIG if CF_CONFIG.is_file() else '未写入'}")
-    res = systemctl_system("is-active", "cloudflared")
-    print(f"服务        : {res.out.strip() or 'unknown'}")
-    if cfg.tunnel_hostname:
-        print(f"域名        : https://{cfg.tunnel_hostname}")
+    active = systemctl_system("is-active", "cloudflared").out.strip()
+    quick_active = systemctl_system("is-active", "cloudflared-quick").out.strip()
+    print(f"named 服务  : {active}")
+    print(f"quick 服务  : {quick_active}")
+    if quick_active == "active":
+        print(f"quick 地址  : https://{quick_url() or '(获取中)'}")
+    if active == "active":
+        print(f"named 域名  : https://{cfg.tunnel_hostname}" if cfg.tunnel_hostname else "named 域名  : (未配置)")
     return 0
 
 
 def _uninstall(cfg: Config, args) -> int:
     require_root("gta tunnel uninstall")
-    systemctl_system("disable", "--now", "cloudflared")
-    for p in (UNIT, CF_CONFIG):
+    for svc in ("cloudflared", "cloudflared-quick"):
+        systemctl_system("disable", "--now", svc)
+    for p in (UNIT, QUICK_UNIT, CF_CONFIG):
         if p.is_file():
             p.unlink()
+    quick_url_file().unlink(missing_ok=True)
     systemctl_system("daemon-reload")
-    print("已停止并移除 cloudflared 服务与配置（隧道本身请用 cloudflared tunnel delete 删除）")
+    print("已停止并移除 cloudflared 服务与配置")
     return 0

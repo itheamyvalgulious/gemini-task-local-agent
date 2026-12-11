@@ -178,6 +178,7 @@ class Setup:
             f'tunnel_name = "{self.cfg.tunnel_name}"\n'
             f'tunnel_hostname = "{self.cfg.tunnel_hostname}"\n'
             f'tunnel_id = "{self.cfg.tunnel_id}"\n'
+            f'tunnel_mode = "{self.cfg.tunnel_mode}"\n'
         )
         self.record(f"配置 {config_path()}", self._write(config_path(), text))
 
