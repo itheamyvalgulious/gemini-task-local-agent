@@ -23,6 +23,7 @@ CFG_DIR = Path("/etc/gemini-task-agent/tunnel")
 CF_CONFIG = Path("/etc/cloudflared/config.yml")
 UNIT = Path("/etc/systemd/system/cloudflared.service")
 QUICK_UNIT = Path("/etc/systemd/system/cloudflared-quick.service")
+TAILSCALE_PROXY_CONF = Path("/etc/systemd/system/tailscaled.service.d/proxy.conf")
 QUICK_METRICS = "127.0.0.1:20241"
 
 
@@ -250,6 +251,27 @@ def funnel_active() -> bool:
     return "funnel" in web or bool(data.get("Web"))
 
 
+def _ensure_tailscale_proxy(proxy: str) -> bool:
+    """给 tailscaled 配代理并重启守护进程。
+
+    本机 TUN 会让 systemd 服务直连控制平面超时，而本地 7891 代理可达。
+    只有在配置变化时才重启 tailscaled。
+    """
+    content = (
+        "[Service]\n"
+        f"Environment=HTTPS_PROXY={proxy}\n"
+        f"Environment=HTTP_PROXY={proxy}\n"
+        "Environment=NO_PROXY=localhost,127.0.0.1,100.64.0.0/10\n"
+    )
+    if TAILSCALE_PROXY_CONF.is_file() and TAILSCALE_PROXY_CONF.read_text() == content:
+        return False
+    TAILSCALE_PROXY_CONF.parent.mkdir(parents=True, exist_ok=True)
+    TAILSCALE_PROXY_CONF.write_text(content)
+    systemctl_system("daemon-reload")
+    systemctl_system("restart", "tailscaled")
+    return True
+
+
 def _ts_install(cfg: Config, args) -> int:
     require_root("gta tunnel ts-install")
     if tailscale_bin():
@@ -282,6 +304,9 @@ def _ts_install(cfg: Config, args) -> int:
         print(res.err, file=sys.stderr)
         return 1
     systemctl_system("enable", "--now", "tailscaled")
+    proxy = args.proxy if hasattr(args, "proxy") else ""
+    if proxy:
+        _ensure_tailscale_proxy(proxy)
     print("tailscale 安装完成，服务 tailscaled 已启动")
     return 0
 
@@ -291,6 +316,9 @@ def _ts_up(cfg: Config, args) -> int:
     ts = tailscale_bin()
     if not ts:
         raise SystemExit("tailscale 未安装，先运行 gta tunnel ts-install")
+    proxy = getattr(args, "proxy", "") or "http://127.0.0.1:7891"
+    if _ensure_tailscale_proxy(proxy):
+        print(f"已为 tailscaled 配置代理 {proxy} 并重启守护进程")
     hostname = args.hostname or "gemini-task-agent"
     print(f"正在登录 Tailscale（节点名 {hostname}）...")
     print("浏览器会打开一个授权链接；若未自动打开，把终端里打印的 URL 粘贴到浏览器完成登录。")
