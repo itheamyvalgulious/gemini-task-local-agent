@@ -7,11 +7,16 @@ CLI 自身可能以 root 运行（setup/new/edit），但容器必须属于 agen
 from __future__ import annotations
 
 import os
+import pwd
 import shlex
 import subprocess
+import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .context import Config, xdg_runtime
+
+_MANAGER_READY: set[int] = set()
 
 
 @dataclass
@@ -60,16 +65,35 @@ def run(
     return res
 
 
-def as_agent(cfg: Config, cmd: list[str], *, check: bool = False) -> Result:
-    """以 agent_user 身份执行，并带上它自己的 XDG_RUNTIME_DIR。"""
-    import pwd
-
+def as_agent(cfg: Config, cmd: list[str], *, check: bool = False, noninteractive: bool = False) -> Result:
+    """以 agent_user 身份执行，并带上它的 XDG_RUNTIME_DIR 与 session bus。"""
     pw = pwd.getpwnam(cfg.agent_user)
-    env = {"XDG_RUNTIME_DIR": xdg_runtime(pw.pw_uid), "HOME": pw.pw_dir}
-    return run(["sudo", "-u", cfg.agent_user, *cmd], check=check, env=env)
+    env = {
+        "XDG_RUNTIME_DIR": xdg_runtime(pw.pw_uid),
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={xdg_runtime(pw.pw_uid)}/bus",
+        "HOME": pw.pw_dir,
+    }
+    sudo = ["sudo", "-n"] if noninteractive else ["sudo"]
+    return run([*sudo, "-u", cfg.agent_user, *cmd], check=check, env=env)
+
+
+def ensure_user_manager(cfg: Config) -> None:
+    """确保 agent_user 的 user@.service 已启动（否则 systemctl --user 连不上 bus）。"""
+    pw = pwd.getpwnam(cfg.agent_user)
+    uid = pw.pw_uid
+    if uid in _MANAGER_READY:
+        return
+    run(["systemctl", "start", f"user@{uid}.service"])
+    bus = Path(f"/run/user/{uid}/bus")
+    for _ in range(50):
+        if bus.exists():
+            break
+        time.sleep(0.1)
+    _MANAGER_READY.add(uid)
 
 
 def systemctl_user(cfg: Config, *args: str, check: bool = False) -> Result:
+    ensure_user_manager(cfg)
     return as_agent(cfg, ["systemctl", "--user", *args], check=check)
 
 
@@ -78,7 +102,7 @@ def podman(cfg: Config, *args: str, check: bool = False) -> Result:
 
 
 def container_state(cfg: Config, name: str) -> str:
-    res = podman(cfg, "inspect", "--format", "{{.State.Status}}", name)
+    res = as_agent(cfg, ["podman", "inspect", "--format", "{{.State.Status}}", name], noninteractive=True)
     if not res.ok:
         return "absent"
     return res.out.strip() or "unknown"

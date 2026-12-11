@@ -69,6 +69,7 @@ class Setup:
         self.ensure_user()
         self.ensure_linger()
         self.ensure_subids()
+        self.ensure_user_manager()
         self.harden_home()
         self.strip_privileged_groups()
         self.ensure_state_dirs()
@@ -101,6 +102,15 @@ class Setup:
         if not self.dry_run:
             run(["loginctl", "enable-linger", name], check=True)
         self.record("linger", True, "已开启（开机自启容器）")
+
+    def ensure_user_manager(self) -> None:
+        from .system import ensure_user_manager
+
+        if self.dry_run:
+            self.record("user manager", True, "将启动 user@.service")
+            return
+        ensure_user_manager(self.cfg)
+        self.record("user manager", True, "已启动（systemctl --user 可用）")
 
     def ensure_subids(self) -> None:
         name = self.cfg.agent_user

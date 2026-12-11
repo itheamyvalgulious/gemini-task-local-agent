@@ -101,7 +101,15 @@ def cmd_new(cfg: Config, args) -> int:
         require_root("gta new")
 
     if Environment.path(cfg, args.name).exists():
-        raise SystemExit(f"环境已存在: {args.name}")
+        env = Environment.load(cfg, args.name)
+        print(f"环境已存在: {env.name}（端口 {env.port}，key: {', '.join(k.id for k in env.active_keys) or '无'}）")
+        if not args.no_start:
+            verifier = (cfg.envs_dir / env.name / "token.verifier")
+            if verifier.is_file():
+                _write_unit(cfg, env, verifier.read_text().strip())
+                start_env(cfg, env.name)
+                print("已确保服务启动；需要新私钥请用: sudo gta edit %s --regenerate-key" % env.name)
+        return 0
 
     user = invoking_user()
     env = Environment(
