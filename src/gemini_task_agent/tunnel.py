@@ -294,8 +294,9 @@ def _ts_up(cfg: Config, args) -> int:
     hostname = args.hostname or "gemini-task-agent"
     print(f"正在登录 Tailscale（节点名 {hostname}）...")
     print("浏览器会打开一个授权链接；若未自动打开，把终端里打印的 URL 粘贴到浏览器完成登录。")
-    # stream=True 让授权 URL 立刻可见；--accept-dns=false 避免改宿主 DNS
-    res = run([ts, "up", f"--hostname={hostname}", "--accept-dns=false"], stream=True)
+    # inherit=True：完全交给终端，tailscale 才能检测 TTY、打印授权链接并等待浏览器回调
+    # --accept-dns=false 避免改宿主 DNS
+    res = run([ts, "up", f"--hostname={hostname}", "--accept-dns=false"], inherit=True)
     if res.code != 0:
         print("tailscale up 失败，见上方输出", file=sys.stderr)
         return res.code
@@ -316,7 +317,7 @@ def _ts_serve(cfg: Config, args) -> int:
 
     port = args.port or cfg.bridge_port
     print(f"开启 Funnel：https://<节点>.ts.net -> http://{cfg.bridge_host}:{port}")
-    res = run([ts, "funnel", "--bg", str(port)], stream=True)
+    res = run([ts, "funnel", "--bg", str(port)], inherit=True)
     if res.code != 0:
         print("Funnel 开启失败。若提示权限/属性问题，请到 Tailscale 管理台为该节点启用 HTTPS 与 Funnel 后重试。",
               file=sys.stderr)

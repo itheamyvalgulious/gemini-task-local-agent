@@ -37,9 +37,14 @@ def run(
     env: dict | None = None,
     input: str | None = None,
     stream: bool = False,
+    inherit: bool = False,
 ) -> Result:
     full_env = {**os.environ, **(env or {})}
-    if stream:
+    if inherit:
+        # 完全继承终端：给需要 TTY 检测 / 交互输入的 CLI（如 tailscale up 打印授权链接）
+        proc = subprocess.run(cmd, env=full_env, input=None)
+        res = Result(proc.returncode, "", "")
+    elif stream:
         import sys
 
         lines: list[str] = []
@@ -73,6 +78,7 @@ def as_agent(
     noninteractive: bool = False,
     extra_env: dict[str, str] | None = None,
     stream: bool = False,
+    inherit: bool = False,
 ) -> Result:
     """以 agent_user 身份执行，并把运行环境作为参数传给它。
 
@@ -89,7 +95,7 @@ def as_agent(
     ]
     assignments += [f"{k}={v}" for k, v in (extra_env or {}).items()]
     sudo = ["sudo", "-n"] if noninteractive else ["sudo"]
-    return run([*sudo, "-u", cfg.agent_user, *assignments, *cmd], check=check, stream=stream)
+    return run([*sudo, "-u", cfg.agent_user, *assignments, *cmd], check=check, stream=stream, inherit=inherit)
 
 
 def ensure_user_manager(cfg: Config) -> None:
