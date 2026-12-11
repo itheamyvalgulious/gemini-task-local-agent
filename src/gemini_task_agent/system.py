@@ -66,15 +66,21 @@ def run(
 
 
 def as_agent(cfg: Config, cmd: list[str], *, check: bool = False, noninteractive: bool = False) -> Result:
-    """以 agent_user 身份执行，并带上它的 XDG_RUNTIME_DIR 与 session bus。"""
+    """以 agent_user 身份执行，并把运行环境作为参数传给它。
+
+    注意：sudo 默认会清掉环境变量，所以 XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS
+    必须写成 `sudo -u user VAR=value cmd` 形式，不能只放在父进程的 env 里，
+    否则 systemctl --user 会报 "Failed to connect to bus: 找不到介质"。
+    """
     pw = pwd.getpwnam(cfg.agent_user)
-    env = {
-        "XDG_RUNTIME_DIR": xdg_runtime(pw.pw_uid),
-        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={xdg_runtime(pw.pw_uid)}/bus",
-        "HOME": pw.pw_dir,
-    }
+    rt = xdg_runtime(pw.pw_uid)
+    assignments = [
+        f"XDG_RUNTIME_DIR={rt}",
+        f"DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus",
+        f"HOME={pw.pw_dir}",
+    ]
     sudo = ["sudo", "-n"] if noninteractive else ["sudo"]
-    return run([*sudo, "-u", cfg.agent_user, *cmd], check=check, env=env)
+    return run([*sudo, "-u", cfg.agent_user, *assignments, *cmd], check=check)
 
 
 def ensure_user_manager(cfg: Config) -> None:
@@ -83,12 +89,19 @@ def ensure_user_manager(cfg: Config) -> None:
     uid = pw.pw_uid
     if uid in _MANAGER_READY:
         return
-    run(["systemctl", "start", f"user@{uid}.service"])
-    bus = Path(f"/run/user/{uid}/bus")
+    unit = f"user@{uid}.service"
+    run(["systemctl", "start", unit])
+    private = Path(f"/run/user/{uid}/systemd/private")
     for _ in range(50):
-        if bus.exists():
+        if private.exists():
             break
         time.sleep(0.1)
+    if not private.exists():
+        raise RuntimeError(
+            f"{unit} 已启动但 {private} 未出现。请检查:\n"
+            f"  sudo systemctl status {unit} --no-pager\n"
+            f"  sudo loginctl show-user {cfg.agent_user} -p Linger"
+        )
     _MANAGER_READY.add(uid)
 
 
