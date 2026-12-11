@@ -1,0 +1,41 @@
+# agent-dev 镜像
+#
+# 构建：
+#   podman build --network=host -t localhost/agent-dev:$(date +%Y%m%d) .
+#
+# 说明：
+# - 不预装 CUDA/ROCm 运行时：GPU 驱动库与设备由宿主 CDI 注入，
+#   PyTorch 等经 pip 安装时自带所需运行时。
+# - 图形栈用 sway（wlroots headless）+ grim + wlrctl，全部走 GPU EGL。
+# - execd 从 OpenSandbox 官方镜像里取，作为容器 PID 1（-init 负责 reap/信号转发）。
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git tmux rsync jq unzip less procps htop tree \
+      build-essential pkg-config cmake \
+      python3 python3-venv python3-pip python3-dev \
+      nodejs npm \
+      ffmpeg imagemagick \
+      bubblewrap \
+      sway grim wlrctl wf-recorder wl-clipboard xwayland xdotool \
+      libegl1 libgbm1 libgl1 libvulkan1 mesa-vulkan-drivers vulkan-tools \
+      fontconfig fonts-dejavu fonts-noto-cjk \
+      dbus dbus-x11 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=docker.io/opensandbox/execd:release-1.3.0 /execd /usr/local/bin/execd
+
+RUN mkdir -p /projects /cache /run/xdg \
+    && chmod 700 /run/xdg
+
+ENV XDG_RUNTIME_DIR=/run/xdg \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+WORKDIR /projects
+EXPOSE 44772
+
+ENTRYPOINT ["/usr/local/bin/execd", "-init", "-port", "44772"]

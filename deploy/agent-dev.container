@@ -1,0 +1,44 @@
+# ~/.config/containers/systemd/agent-dev.container
+#
+# 以 agentdev 用户安装（不是 root）：
+#   install -m 644 agent-dev.container ~agentdev/.config/containers/systemd/
+#   sudo -u agentdev XDG_RUNTIME_DIR=/run/user/$(id -u agentdev) systemctl --user daemon-reload
+#   sudo -u agentdev XDG_RUNTIME_DIR=/run/user/$(id -u agentdev) systemctl --user enable --now agent-dev
+#
+# 开机自启依赖 linger：loginctl enable-linger agentdev
+
+[Unit]
+Description=Gemini Task agent dev container
+After=network-online.target
+
+[Container]
+Image=localhost/agent-dev:20261211
+ContainerName=agent-dev
+
+# 只给 bridge 用的本地回环端口；容器本身不对外
+PublishPort=127.0.0.1:44772:44772
+
+# 只挂项目目录与缓存，绝不挂 /home/ithea、/dat、docker.sock、ssh-agent
+Volume=/home/agentdev/projects:/projects:Z
+Volume=agent-dev-cache:/cache
+
+# GPU：整卡透传（rootless 下由 CDI 解析）
+AddDevice=nvidia.com/gpu=all
+
+# GPU 图形栈：wlroots headless + GLES2，必须指定 NVIDIA 的 render node
+Environment=WLR_BACKENDS=headless
+Environment=WLR_RENDERER=gles2
+Environment=WLR_RENDER_DRM_DEVICE=/dev/dri/renderD129
+Environment=XDG_RUNTIME_DIR=/run/xdg
+
+# execd 的访问令牌（哈希验证器格式，不要明文）
+Environment=EXECD_ACCESS_TOKEN=sha256:REPLACE_ME
+
+# 资源上限（显存无法用 cgroup 限制，靠 bridge 排队 + 框架级限制）
+PidsLimit=4096
+Memory=24g
+NoNewPrivileges=true
+PodmanArgs=--cpus=8
+
+[Install]
+WantedBy=default.target
