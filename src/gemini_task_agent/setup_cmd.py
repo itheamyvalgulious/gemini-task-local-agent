@@ -175,6 +175,9 @@ class Setup:
             f'render_node = "{self.cfg.render_node}"\n'
             f'build_proxy = "{self.cfg.build_proxy}"\n'
             f'apt_mirror = "{self.cfg.apt_mirror}"\n'
+            f'tunnel_name = "{self.cfg.tunnel_name}"\n'
+            f'tunnel_hostname = "{self.cfg.tunnel_hostname}"\n'
+            f'tunnel_id = "{self.cfg.tunnel_id}"\n'
         )
         self.record(f"配置 {config_path()}", self._write(config_path(), text))
 

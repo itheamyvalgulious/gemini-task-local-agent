@@ -8,7 +8,7 @@ import sys
 
 from . import __version__
 from . import context
-from . import env_cmd, service, setup_cmd, upgrade
+from . import env_cmd, service, setup_cmd, tunnel, upgrade
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -73,6 +73,19 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--repo", help="源码目录（默认本文件所在仓库）")
     up.add_argument("--no-restart", action="store_true")
     up.set_defaults(func=upgrade.cmd_upgrade)
+
+    t = sub.add_parser("tunnel", help="Cloudflare Tunnel 管理")
+    tsub = t.add_subparsers(dest="action", required=True)
+    ti = tsub.add_parser("install", help="安装 cloudflared（需要 root）")
+    ti.add_argument("--proxy", default="", help="apt 下载代理，如 http://127.0.0.1:7892")
+    tl = tsub.add_parser("login", help="浏览器登录并授权域名（需要人工操作）")
+    tl.add_argument("--force", action="store_true")
+    ts = tsub.add_parser("setup", help="创建隧道、绑 DNS、装服务（需要 root）")
+    ts.add_argument("--hostname", required=True, help="固定域名，如 agent.example.com")
+    ts.add_argument("--name", default="", help="隧道名，默认 gta")
+    tsub.add_parser("status", help="查看隧道状态")
+    tsub.add_parser("uninstall", help="停止并移除服务与配置（需要 root）")
+    t.set_defaults(func=tunnel.cmd_tunnel)
 
     sp = sub.add_parser("stop", help="停止 bridge")
     sp.add_argument("--envs", action="store_true", help="同时停止环境容器")

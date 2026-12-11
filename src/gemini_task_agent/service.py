@@ -53,6 +53,18 @@ def cmd_status(cfg: Config, args) -> int:
 
     if info["installed"] and info["installed"] != __version__:
         print(f"⚠ 安装版本 {info['installed']} 与当前仓库 {__version__} 不一致")
+    try:
+        from . import tunnel
+
+        cf = tunnel.cloudflared()
+        state = "未安装" if not cf else systemctl_system("is-active", "cloudflared").out.strip()
+        if cfg.tunnel_hostname:
+            print(f"tunnel : {state}  https://{cfg.tunnel_hostname}")
+        else:
+            print(f"tunnel : {state}  （未配置，gta tunnel setup --hostname <域名>）")
+    except Exception:
+        pass
+
     envs = list_envs(cfg)
     if not envs:
         print("envs   : （无）")

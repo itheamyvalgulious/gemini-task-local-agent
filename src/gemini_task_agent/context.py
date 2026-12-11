@@ -47,6 +47,10 @@ class Config:
     # 镜像构建：代理与 apt 镜像源（留空表示直连官方源）
     build_proxy: str = ""
     apt_mirror: str = ""
+    # 隧道
+    tunnel_name: str = "gta"
+    tunnel_hostname: str = ""
+    tunnel_id: str = ""
 
     @property
     def envs_dir(self) -> Path:

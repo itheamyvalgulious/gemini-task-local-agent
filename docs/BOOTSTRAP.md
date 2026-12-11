@@ -197,3 +197,42 @@ wlrctl pointer move 640 360
 - 容器内 root 在宿主只是 `agentdev`；
 - GPU 透传不是隔离边界，kernel/驱动逃逸仍可越界；
 - 显存无 cgroup 限制，靠 bridge 排队与框架级上限。
+
+
+---
+
+## 7. 公网入口（Cloudflare Tunnel）
+
+只需要人工做两件事，其余由 CLI 完成。
+
+```bash
+# 1) 安装 cloudflared（外网源，建议走下载代理）
+sudo .venv/bin/gta tunnel install --proxy http://127.0.0.1:7892
+
+# 2) 浏览器登录，选择托管在 Cloudflare 的域名
+#    会打印一个 URL，在桌面浏览器里打开并授权
+.venv/bin/gta tunnel login
+
+# 3) 建隧道、绑 DNS、写配置、装并启动 systemd 服务
+sudo .venv/bin/gta tunnel setup --hostname agent.example.com
+```
+
+验证：
+
+```bash
+curl https://agent.example.com/healthz     # {"ok":true}
+.venv/bin/gta status                       # tunnel 一行应显示 active
+```
+
+要求：该域名必须已经把 NS 托管在 Cloudflare，否则 `tunnel route dns` 会失败。
+
+安全提示：隧道一旦建立，bridge 就在公网可达。唯一门禁是 Ed25519 请求签名；
+如需再加一层，可在 Cloudflare 侧为这个 hostname 配置 Access Service Token
+（与本项目的签名是叠加关系，不冲突）。
+
+卸载：
+
+```bash
+sudo .venv/bin/gta tunnel uninstall     # 停服务、删本地配置
+cloudflared tunnel delete gta           # 删除隧道本身（谨慎）
+```
