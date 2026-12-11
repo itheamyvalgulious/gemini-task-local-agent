@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from gemini_task_agent import keys
+from gemini_task_agent.bridge import oauth
 from gemini_task_agent.state import Environment, Key, now
 
 
@@ -41,7 +41,6 @@ class _Upstream(BaseHTTPRequestHandler):
         if self.path == "/files/upload":
             m = re.search(rb'"path"\s*:\s*"([^"]+)"', body)
             dest = m.group(1).decode() if m else "/projects/up.bin"
-            # 文件内容在最后一个双 CRLF 之后、结尾 boundary 之前
             content = body.split(b"\r\n\r\n")[-1]
             content = content.rsplit(b"\r\n--", 1)[0]
             _Upstream.store[dest] = content
@@ -77,6 +76,10 @@ class _Config:
     def envs_dir(self):
         return self.state_dir / "envs"
 
+    @property
+    def bridge_dir(self):
+        return self.state_dir / "bridge"
+
 
 @pytest.fixture()
 def env_setup(tmp_path, monkeypatch):
@@ -91,7 +94,9 @@ def env_setup(tmp_path, monkeypatch):
     (state / "bridge").mkdir(parents=True)
     (envs / "token").write_text("test-token\n")
 
-    priv, pub = keys.new_keypair()
+    from gemini_task_agent import keys
+
+    _priv, pub = keys.new_keypair()
     kid = keys.key_id(pub, "demo", ts=0)
     env = Environment(
         name="demo", image="image", container="gta-demo", port=port,
@@ -100,47 +105,52 @@ def env_setup(tmp_path, monkeypatch):
     env.keys = [Key(id=kid, public_key=pub, created_at=now())]
     env.save(_Config(state))
 
+    cfg = _Config(state)
+    client_id, client_secret = oauth.create_client(cfg, "demo")
+
     monkeypatch.setenv("GTA_STATE_DIR", str(state))
     monkeypatch.setenv("GTA_CONFIG", str(tmp_path / "none.toml"))
-    yield priv, kid
+    yield client_id, client_secret
     server.shutdown()
 
 
 def _client():
     from gemini_task_agent.bridge.mcp_app import app
 
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://mcp")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mcp")
 
 
-def _signed(priv, kid, payload: dict):
-    body = json.dumps(payload).encode()
-    headers = keys.sign_request(priv, "POST", "/mcp", body)
-    headers["X-Client-Id"] = kid
-    headers["Content-Type"] = "application/json"
-    return body, headers
+async def _get_token(client_id, client_secret):
+    async with _client() as client:
+        resp = await client.post("/oauth/token", data={
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        })
+    assert resp.status_code == 200, resp.text
+    return resp.json()["access_token"]
 
 
-async def _call(priv, kid, method, params=None, req_id=1):
+async def _call(token, method, params=None, req_id=1):
     payload = {"jsonrpc": "2.0", "id": req_id, "method": method}
     if params is not None:
         payload["params"] = params
-    body, headers = _signed(priv, kid, payload)
     async with _client() as client:
-        return await client.post("/mcp", content=body, headers=headers)
+        return await client.post("/mcp", json=payload,
+                                 headers={"Authorization": f"Bearer {token}"})
 
 
 def _tool_result(resp):
-    data = resp.json()["result"]
-    return json.loads(data["content"][0]["text"])
+    return json.loads(resp.json()["result"]["content"][0]["text"])
 
 
 def test_initialize_and_tools_list(env_setup):
-    priv, kid = env_setup
+    client_id, client_secret = env_setup
 
     async def go():
-        init = await _call(priv, kid, "initialize", {"protocolVersion": "2025-03-26"})
-        tools = await _call(priv, kid, "tools/list")
+        token = await _get_token(client_id, client_secret)
+        init = await _call(token, "initialize", {"protocolVersion": "2025-03-26"})
+        tools = await _call(token, "tools/list")
         return init, tools
 
     init, tools = asyncio.run(go())
@@ -154,18 +164,19 @@ def test_initialize_and_tools_list(env_setup):
 
 
 def test_exec_sync_and_async_flow(env_setup):
-    priv, kid = env_setup
+    client_id, client_secret = env_setup
 
     async def go():
-        sync = await _call(priv, kid, "tools/call",
+        token = await _get_token(client_id, client_secret)
+        sync = await _call(token, "tools/call",
                            {"name": "exec_sync", "arguments": {"command": "echo hi"}})
-        start = await _call(priv, kid, "tools/call",
+        start = await _call(token, "tools/call",
                             {"name": "exec_async", "arguments": {"command": "sleep 1; echo done"}})
         job_id = _tool_result(start)["job_id"]
-        status = await _call(priv, kid, "tools/call",
+        status = await _call(token, "tools/call",
                              {"name": "job_status", "arguments": {"job_id": job_id, "cursor": 0}})
-        jobs = await _call(priv, kid, "tools/call", {"name": "job_list", "arguments": {}})
-        kill = await _call(priv, kid, "tools/call",
+        jobs = await _call(token, "tools/call", {"name": "job_list", "arguments": {}})
+        kill = await _call(token, "tools/call",
                            {"name": "job_kill", "arguments": {"job_id": job_id}})
         return sync, _tool_result(status), _tool_result(jobs), _tool_result(kill)
 
@@ -177,23 +188,24 @@ def test_exec_sync_and_async_flow(env_setup):
 
 
 def test_file_sync_async_and_image(env_setup):
-    priv, kid = env_setup
+    client_id, client_secret = env_setup
     png = b"\x89PNG\r\n\x1a\nfake-png-data"
     b64 = base64.b64encode(png).decode()
 
     async def go():
-        up = await _call(priv, kid, "tools/call", {"name": "file_upload_sync", "arguments": {
+        token = await _get_token(client_id, client_secret)
+        up = await _call(token, "tools/call", {"name": "file_upload_sync", "arguments": {
             "path": "/projects/demo/pic.png", "content_base64": b64}})
-        down = await _call(priv, kid, "tools/call", {"name": "file_download_sync", "arguments": {
+        down = await _call(token, "tools/call", {"name": "file_download_sync", "arguments": {
             "path": "/projects/demo/pic.png"}})
-        img = await _call(priv, kid, "tools/call", {"name": "image_view", "arguments": {
+        img = await _call(token, "tools/call", {"name": "image_view", "arguments": {
             "path": "/projects/demo/pic.png"}})
-        start = await _call(priv, kid, "tools/call", {"name": "file_download_async", "arguments": {
+        start = await _call(token, "tools/call", {"name": "file_download_async", "arguments": {
             "path": "/projects/demo/pic.png"}})
         job_id = _tool_result(start)["job_id"]
         result = None
         for _ in range(20):
-            r = await _call(priv, kid, "tools/call",
+            r = await _call(token, "tools/call",
                             {"name": "file_result", "arguments": {"job_id": job_id}})
             result = _tool_result(r)
             if result.get("state") == "done":
@@ -209,10 +221,28 @@ def test_file_sync_async_and_image(env_setup):
     assert base64.b64decode(result["content_base64"]) == png
 
 
-def test_unsigned_rejected(env_setup):
+def test_unsigned_rejected_with_www_authenticate(env_setup):
     async def go():
         async with _client() as client:
             return await client.post("/mcp", json={
                 "jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 
-    assert asyncio.run(go()).status_code == 401
+    resp = asyncio.run(go())
+    assert resp.status_code == 401
+    assert "resource_metadata=" in resp.headers.get("www-authenticate", "")
+
+
+def test_wrong_client_secret_rejected(env_setup):
+    client_id, _secret = env_setup
+
+    async def go():
+        async with _client() as client:
+            return await client.post("/oauth/token", data={
+                "grant_type": "client_credentials",
+                "client_id": client_id,
+                "client_secret": "wrong",
+            })
+
+    resp = asyncio.run(go())
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "invalid_client"

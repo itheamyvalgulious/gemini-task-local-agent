@@ -1,11 +1,12 @@
 """MCP 服务端（Streamable HTTP，无状态 JSON-RPC）。
 
-与 REST bridge 二选一运行（同一个 8081 端口、同一套 Ed25519 签名）：
+与 REST bridge 二选一运行（同一个 8081 端口）：
 `gta run --mode mcp` 时本模块代替 bridge/app.py。
 
-鉴权：每个 JSON-RPC POST 都要带 X-Client-Id / X-Timestamp / X-Nonce / X-Sig，
-签名原文 canonical = POST "\\n" "/mcp" "\\n" ts "\\n" nonce "\\n" hex(sha256(body))。
-验签通过后，根据 key_id 绑定的环境限定该会话只能操作那个环境。
+鉴权走 MCP 原生 OAuth 2.1（见 bridge/oauth.py）：
+预置 client_id/client_secret → POST /oauth/token (client_credentials) 换 Bearer token
+→ 请求带 Authorization: Bearer <token>。token 绑定的环境即唯一可操作环境。
+本模式不使用 REST 的 Ed25519 签名，任何标准 MCP 客户端都能接入。
 
 工具：
   exec_sync / exec_async / job_status / job_list / job_kill
@@ -28,10 +29,10 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from .. import keys
 from ..context import Config, load
 from ..state import Environment, list_envs
-from .app import _audit, _cfg, _db, _deny, _envs
+from . import oauth
+from .app import _audit, _cfg, _deny, _envs
 
 MAX_TRANSFER = 32 * 1024 * 1024  # 同步传输上限（base64 解码后）
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -253,50 +254,104 @@ def _image_mime(data: bytes, path: str = "") -> str:
             ".gif": "image/gif", ".webp": "image/webp"}.get(ext, "application/octet-stream")
 
 
-# --------------------------------------------------------------- 鉴权
+# --------------------------------------------------------------- 鉴权（OAuth Bearer）
 
 
-async def _authorize_mcp(request: Request, body: bytes) -> tuple[Environment | None, str]:
-    """签名验证：先按 X-Client-Id 在所有环境里找 key，再验签并登记 nonce。"""
-    cfg = _cfg()
-    client_id = request.headers.get("X-Client-Id", "")
-    ts_raw = request.headers.get("X-Timestamp", "")
-    nonce = request.headers.get("X-Nonce", "")
-    sig_b64 = request.headers.get("X-Sig", "")
-    if not (client_id and ts_raw and nonce and sig_b64):
-        return None, "missing headers"
+def _origin(request: Request) -> str:
+    return f"{request.url.scheme}://{request.url.netloc}"
 
-    owner = key = None
-    for env in _envs(cfg).values():
-        for k in env.active_keys:
-            if k.id == client_id:
-                owner, key = env, k
-    if owner is None or key is None:
-        return None, "unknown key"
 
-    try:
-        ts = int(ts_raw)
-    except ValueError:
-        return None, "bad timestamp"
-    if abs(time.time() - ts) > 300:
-        return None, "timestamp out of window"
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("Authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
 
-    message = keys.canonical(request.method, request.url.path, ts_raw, nonce, body)
-    try:
-        keys.load_public(key.public_key).verify(keys.b64d(sig_b64), message)
-    except Exception:
-        return None, "bad signature"
 
-    conn = _db(cfg)
-    try:
-        conn.execute("DELETE FROM nonces WHERE ts < ?", (int(time.time()) - 600,))
-        conn.execute("INSERT INTO nonces (nonce, ts) VALUES (?, ?)", (nonce, ts))
-        conn.commit()
-    except sqlite3.IntegrityError:
-        return None, "replayed nonce"
-    finally:
-        conn.close()
-    return owner, ""
+def _unauthorized(request: Request, error: str = "invalid_token") -> JSONResponse:
+    # 按 MCP 规范：401 + WWW-Authenticate 指向 protected resource metadata
+    meta = f"{_origin(request)}/.well-known/oauth-protected-resource"
+    return JSONResponse(
+        {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": error}},
+        status_code=401,
+        headers={"WWW-Authenticate": f'Bearer resource_metadata="{meta}", error="{error}"'},
+    )
+
+
+def _authorize_mcp(request: Request) -> tuple[Environment | None, str]:
+    """验 Bearer token，返回其绑定的环境。"""
+    token = _bearer(request)
+    if not token:
+        return None, "missing bearer token"
+    info = oauth.verify_token(_cfg(), token)
+    if not info:
+        return None, "invalid or expired token"
+    env = _envs(_cfg()).get(info["env"])
+    if env is None or not env.enabled:
+        return None, "environment unavailable"
+    return env, ""
+
+
+@app.get("/.well-known/oauth-protected-resource")
+@app.get("/.well-known/oauth-protected-resource/mcp")
+async def protected_resource(request: Request) -> dict:
+    origin = _origin(request)
+    return {
+        "resource": f"{origin}/mcp",
+        "authorization_servers": [origin],
+        "scopes_supported": ["mcp"],
+        "bearer_methods_supported": ["header"],
+    }
+
+
+@app.get("/.well-known/oauth-authorization-server")
+async def auth_server_metadata(request: Request) -> dict:
+    origin = _origin(request)
+    return {
+        "issuer": origin,
+        "token_endpoint": f"{origin}/oauth/token",
+        "grant_types_supported": ["client_credentials"],
+        "response_types_supported": [],
+        "scopes_supported": ["mcp"],
+        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+    }
+
+
+@app.post("/oauth/token")
+async def oauth_token(request: Request) -> Response:
+    # 手工解析 urlencoded 表单，避免额外依赖 python-multipart
+    from urllib.parse import parse_qs
+
+    raw = (await request.body()).decode("utf-8", "replace")
+    parsed = {k: v[0] for k, v in parse_qs(raw).items()}
+    form = parsed
+    client_id = str(form.get("client_id") or "")
+    client_secret = str(form.get("client_secret") or "")
+
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("basic "):
+        try:
+            import base64 as _b64
+
+            decoded = _b64.b64decode(auth[6:]).decode()
+            cid, _, secret = decoded.partition(":")
+            client_id = client_id or cid
+            client_secret = client_secret or secret
+        except Exception:
+            pass
+
+    if str(form.get("grant_type") or "") != "client_credentials":
+        return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
+
+    client = oauth.verify_client(_cfg(), client_id, client_secret)
+    if client is None:
+        return JSONResponse({"error": "invalid_client"}, status_code=401)
+
+    token, ttl = oauth.issue_token(_cfg(), client)
+    return JSONResponse({
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_in": ttl,
+        "scope": "mcp",
+    })
 
 
 # --------------------------------------------------------------- 工具定义
@@ -496,7 +551,7 @@ async def _call_tool(env: Environment, name: str, args: dict) -> dict:
 
 @app.get("/healthz")
 async def healthz() -> dict:
-    return {"ok": True, "mode": "mcp", "tools": [t["name"] for t in TOOLS]}
+    return {"ok": True, "mode": "mcp"}
 
 
 @app.get("/mcp")
@@ -508,13 +563,14 @@ async def mcp_get() -> Response:
 @app.post("/mcp")
 async def mcp_post(request: Request) -> Response:
     body = await request.body()
-    env, reason = await _authorize_mcp(request, body)
+    env, reason = _authorize_mcp(request)
     _audit(_cfg(), {"ts": time.time(), "env": env.name if env else "",
                     "method": "POST", "path": "/mcp",
-                    "client": request.headers.get("X-Client-Id", ""),
+                    "client": request.headers.get("Authorization", "")[:20],
                     "ok": env is not None, "reason": reason, "bytes": len(body)})
     if env is None:
-        return _deny()
+        return _unauthorized(request,
+                             "invalid_token" if reason else "invalid_token")
 
     try:
         msg = json.loads(body)

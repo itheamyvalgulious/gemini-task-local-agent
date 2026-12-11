@@ -58,7 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--enable", dest="enable", action="store_true")
     g.add_argument("--disable", dest="enable", action="store_false")
     e.set_defaults(enable=None)
-    e.add_argument("--regenerate-key", action="store_true", help="吊销全部旧 key 并生成新 key")
+    e.add_argument("--regenerate-key", action="store_true", help="吊销全部旧 key 并生成新 key（REST 签名用）")
+    e.add_argument("--mcp-client", action="store_true", help="为该环境签发一对 MCP OAuth client_id/client_secret（只显示一次）")
+    e.add_argument("--revoke-mcp-client", metavar="CLIENT_ID", help="吊销指定的 MCP client 及其全部 token")
     e.add_argument("--revoke-key", metavar="KEY_ID")
     e.set_defaults(func=env_cmd.cmd_edit)
 

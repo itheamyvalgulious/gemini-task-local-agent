@@ -260,6 +260,7 @@ def cmd_edit(cfg: Config, args) -> int:
 
     changed = False
     restart = False
+    handled = False
 
     if args.image:
         env.image, changed = args.image, True
@@ -283,6 +284,29 @@ def cmd_edit(cfg: Config, args) -> int:
             systemctl_user(cfg, "daemon-reload")
         else:
             start_env(cfg, env.name)
+
+    if getattr(args, "mcp_client", False):
+        from .bridge import oauth as _oauth
+
+        cid, secret = _oauth.create_client(cfg, env.name)
+        import json as _json
+
+        print(_json.dumps({
+            "env": env.name,
+            "client_id": cid,
+            "client_secret": secret,
+            "token_endpoint": "POST /oauth/token (grant_type=client_credentials)",
+            "usage": "在 MCP 客户端填入 client_id/client_secret 即可（OAuth 2.1）；secret 只显示这一次",
+        }, ensure_ascii=False, indent=2))
+        handled = True
+
+    if getattr(args, "revoke_mcp_client", ""):
+        from .bridge import oauth as _oauth
+
+        if not _oauth.revoke_client(cfg, args.revoke_mcp_client):
+            raise SystemExit(f"找不到 MCP client: {args.revoke_mcp_client}")
+        print(f"已吊销 MCP client {args.revoke_mcp_client}（其 token 立即失效）")
+        handled = True
 
     if args.regenerate_key:
         # 吊销全部旧 key，生成新 key
@@ -308,7 +332,8 @@ def cmd_edit(cfg: Config, args) -> int:
         changed = True
 
     if not changed:
-        print("没有改动。")
+        if not handled:
+            print("没有改动。")
         return 0
 
     env.save(cfg)

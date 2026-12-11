@@ -68,7 +68,7 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `gta tunnel ts-up [--hostname NAME]` | 登录 Tailscale（终端打印授权链接，浏览器完成；`--accept-dns=false`） | 是 |
 | `gta tunnel ts-serve [--port N]` | 开启 Tailscale Funnel：`https://<节点>.<tailnet>.ts.net` → 本机 bridge | 是 |
 
-MCP 模式工具：`exec_sync/async`、`job_status/list/kill`、`file_upload/download`（同步+异步）、`file_result`、`image_view`，与 REST 共用签名与环境，详见 [docs/MCP.md](docs/MCP.md)。
+MCP 模式工具：`exec_sync/async`、`job_status/list/kill`、`file_upload/download`（同步+异步）、`file_result`、`image_view`；认证走 MCP 原生 OAuth 2.1（`gta edit <env> --mcp-client` 签发 client_id/client_secret，换 Bearer token 后标准 MCP 客户端可直连），与 REST 的 Ed25519 签名互不通用，详见 [docs/MCP.md](docs/MCP.md)。
 
 Cloudflare 拦截异常时可用 Tailscale Funnel 替代：远程 AI 无需登录任何 VPN，
 直接用 `https://<节点>.ts.net` 作为 BASE_URL；地址固定（不随重启变化），
