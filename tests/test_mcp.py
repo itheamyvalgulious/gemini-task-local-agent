@@ -317,3 +317,26 @@ def test_authorization_code_flow_with_pkce(env_setup):
 
     tools = asyncio.run(go())
     assert tools.json()["result"]["tools"]
+
+
+def test_metadata_uses_forwarded_https_origin(env_setup):
+    async def go():
+        async with _client() as client:
+            return await client.get(
+                "/.well-known/oauth-protected-resource",
+                headers={"X-Forwarded-Proto": "https",
+                         "X-Forwarded-Host": "agent.example.ts.net"})
+
+    resp = asyncio.run(go())
+    assert resp.json()["resource"] == "https://agent.example.ts.net/mcp"
+    assert resp.json()["authorization_servers"] == ["https://agent.example.ts.net"]
+
+
+def test_openid_configuration_alias(env_setup):
+    async def go():
+        async with _client() as client:
+            return await client.get("/.well-known/openid-configuration")
+
+    resp = asyncio.run(go())
+    assert resp.status_code == 200
+    assert resp.json()["authorization_endpoint"].endswith("/oauth/authorize")

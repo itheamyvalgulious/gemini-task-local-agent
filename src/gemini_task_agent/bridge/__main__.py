@@ -17,7 +17,8 @@ def main() -> None:
         port=cfg.bridge_port,
         log_level="info",
         access_log=False,
-        proxy_headers=False,
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
     )
 
 

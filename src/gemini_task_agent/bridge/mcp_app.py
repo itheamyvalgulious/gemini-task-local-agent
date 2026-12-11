@@ -258,7 +258,16 @@ def _image_mime(data: bytes, path: str = "") -> str:
 
 
 def _origin(request: Request) -> str:
-    return f"{request.url.scheme}://{request.url.netloc}"
+    """公网源：隧道终止 TLS 后以 http 反代到本地，scheme/host 必须看转发头。
+
+    Cloudflare Tunnel 与 Tailscale Funnel 都会带 X-Forwarded-Proto/Host。
+    若沿用 uvicorn 的直连 scheme（http），OAuth 元数据会全是 http 地址，
+    严格客户端（如 Gemini）会直接拒绝该服务器。
+    """
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    scheme = proto or request.url.scheme
+    return f"{scheme}://{host or request.url.netloc}"
 
 
 def _bearer(request: Request) -> str:
@@ -302,8 +311,7 @@ async def protected_resource(request: Request) -> dict:
     }
 
 
-@app.get("/.well-known/oauth-authorization-server")
-async def auth_server_metadata(request: Request) -> dict:
+def _as_metadata(request: Request) -> dict:
     origin = _origin(request)
     return {
         "issuer": origin,
@@ -315,6 +323,12 @@ async def auth_server_metadata(request: Request) -> dict:
         "scopes_supported": ["mcp"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
     }
+
+
+@app.get("/.well-known/oauth-authorization-server")
+@app.get("/.well-known/openid-configuration")
+async def auth_server_metadata(request: Request) -> dict:
+    return _as_metadata(request)
 
 
 @app.get("/oauth/authorize")
