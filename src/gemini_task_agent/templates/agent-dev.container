@@ -15,9 +15,8 @@ Environment=WLR_RENDER_DRM_DEVICE=%(render_node)s
 Environment=XDG_RUNTIME_DIR=/run/xdg
 Environment=EXECD_ACCESS_TOKEN=%(token)s
 PidsLimit=%(pids)d
-Memory=%(memory)s
 NoNewPrivileges=true
-PodmanArgs=--cpus=%(cpus)s
+PodmanArgs=--cpus=%(cpus)s --memory=%(memory)s
 
 [Install]
 WantedBy=default.target

@@ -36,9 +36,8 @@ Environment=EXECD_ACCESS_TOKEN=sha256:REPLACE_ME
 
 # 资源上限（显存无法用 cgroup 限制，靠 bridge 排队 + 框架级限制）
 PidsLimit=4096
-Memory=12g
 NoNewPrivileges=true
-PodmanArgs=--cpus=6
+PodmanArgs=--cpus=6 --memory=12g
 
 [Install]
 WantedBy=default.target
