@@ -18,9 +18,9 @@ from .state import Environment, Key, allocate_port, list_envs, now
 from .system import as_agent, container_state, systemctl_user
 
 
-def render_unit(env: Environment, token: str) -> str:
+def render_unit(env: Environment, token: str, install: bool = True) -> str:
     tmpl = resources.files("gemini_task_agent").joinpath("templates/agent-dev.container").read_text()
-    return tmpl % {
+    text = tmpl % {
         "name": env.name,
         "image": env.image,
         "container": env.container,
@@ -33,6 +33,10 @@ def render_unit(env: Environment, token: str) -> str:
         "memory": env.memory,
         "cpus": env.cpus,
     }
+    if not install:
+        # 去掉 [Install] 段，Quadlet 就不会生成 default.target.wants 链接（即不随机自启）
+        text = text.split("[Install]")[0].rstrip() + "\n"
+    return text
 
 
 def _agent_home(cfg: Config) -> Path:
@@ -72,10 +76,10 @@ def _chown_agent(cfg: Config, path: Path) -> None:
     shutil.chown(path, user=pw.pw_name, group=pw.pw_gid)
 
 
-def _write_unit(cfg: Config, env: Environment, verifier: str) -> Path:
+def _write_unit(cfg: Config, env: Environment, verifier: str, install: bool = True) -> Path:
     p = _unit_path(cfg, env.name)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(render_unit(env, verifier))
+    p.write_text(render_unit(env, verifier, install=install))
     p.chmod(0o644)
     _chown_agent(cfg, p.parent)
     _chown_agent(cfg, p)
@@ -83,14 +87,15 @@ def _write_unit(cfg: Config, env: Environment, verifier: str) -> Path:
 
 
 def start_env(cfg: Config, name: str) -> None:
+    # Quadlet 生成的是 generated unit，不能 enable；自启动由 [Install] WantedBy 通过
+    # generator 生成的 default.target.wants 链接完成，这里只需 daemon-reload + start。
     systemctl_user(cfg, "daemon-reload", check=True)
-    systemctl_user(cfg, "enable", "--now", name, check=True)
+    systemctl_user(cfg, "start", name, check=True)
 
 
 def stop_env(cfg: Config, name: str, disable: bool = False) -> None:
     systemctl_user(cfg, "stop", name)
-    if disable:
-        systemctl_user(cfg, "disable", name)
+    # disable 由调用方重写 unit（去掉 [Install]）+ daemon-reload 完成
 
 
 # ---------------------------------------------------------------- new
@@ -213,6 +218,8 @@ def cmd_edit(cfg: Config, args) -> int:
         changed = True
         if not args.enable:
             stop_env(cfg, env.name, disable=True)
+            _write_unit(cfg, env, (cfg.envs_dir / env.name / "token.verifier").read_text().strip(), install=False)
+            systemctl_user(cfg, "daemon-reload")
         else:
             start_env(cfg, env.name)
 
@@ -245,7 +252,7 @@ def cmd_edit(cfg: Config, args) -> int:
 
     env.save(cfg)
     verifier = (cfg.envs_dir / env.name / "token.verifier").read_text().strip()
-    _write_unit(cfg, env, verifier)
+    _write_unit(cfg, env, verifier, install=env.enabled)
     if env.enabled:
         restart = True
     if restart:

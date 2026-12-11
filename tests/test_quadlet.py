@@ -49,3 +49,9 @@ def test_template_is_accepted_by_quadlet(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert (out / "normal/t1.service").is_file(), proc.stderr
+
+
+def test_disable_removes_install_section(tmp_path):
+    env = Environment(name="t2", image="i", container="c", port=1, project_dir=str(tmp_path))
+    assert "[Install]" in render_unit(env, "tok")
+    assert "[Install]" not in render_unit(env, "tok", install=False)
