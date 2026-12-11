@@ -251,3 +251,21 @@ curl https://agent.example.com/healthz     # {"ok":true}
 sudo .venv/bin/gta tunnel uninstall     # 停服务、删本地配置
 cloudflared tunnel delete gta           # 删除隧道本身（谨慎）
 ```
+
+
+---
+
+## 8. 备选公网入口：Tailscale Funnel
+
+当 Cloudflare Tunnel 出现拦截异常时，用 Tailscale Funnel 替代（公网 HTTPS、
+固定 `*.ts.net` 地址，远程 AI 不需要登录 VPN）：
+
+```bash
+sudo .venv/bin/gta tunnel ts-install --proxy http://127.0.0.1:7892
+sudo .venv/bin/gta tunnel ts-up        # 浏览器打开终端打印的授权链接完成登录
+sudo .venv/bin/gta tunnel ts-serve     # 输出 https://<节点>.<tailnet>.ts.net
+curl https://<节点>.<tailnet>.ts.net/healthz
+```
+
+注意：Funnel 首次开启可能要求在 Tailscale 管理台为节点启用 HTTPS 与 Funnel 属性；
+`--accept-dns=false` 表示不会改写宿主机 DNS。

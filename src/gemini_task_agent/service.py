@@ -57,7 +57,9 @@ def cmd_status(cfg: Config, args) -> int:
         from . import tunnel
 
         cf = tunnel.cloudflared()
-        if not cf:
+        if tunnel.tailscale_bin() and tunnel.funnel_active():
+            print(f"tunnel : tailscale-funnel  {tunnel.ts_url()}")
+        elif not cf:
             print("tunnel : 未安装")
         else:
             quick = systemctl_system("is-active", "cloudflared-quick").out.strip()

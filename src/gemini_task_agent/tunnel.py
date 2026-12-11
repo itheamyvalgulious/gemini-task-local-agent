@@ -203,6 +203,134 @@ def quick_url() -> str | None:
     return f.read_text().strip() if f.is_file() else None
 
 
+# ------------------------------------------------------------------ tailscale
+
+def tailscale_bin() -> str | None:
+    return shutil.which("tailscale")
+
+
+def dns_name_from_status(data: dict) -> str:
+    """从 `tailscale status --json` 里取本节点 DNS 名（去掉尾点）。"""
+    name = (data.get("Self") or {}).get("DNSName", "")
+    return name.rstrip(".")
+
+
+def ts_status() -> dict:
+    ts = tailscale_bin()
+    if not ts:
+        return {}
+    res = run([ts, "status", "--json"])
+    if not res.ok:
+        return {}
+    try:
+        return json.loads(res.out)
+    except json.JSONDecodeError:
+        return {}
+
+
+def ts_url() -> str | None:
+    name = dns_name_from_status(ts_status())
+    host = name or quick_url()
+    return f"https://{host}" if host else None
+
+
+def funnel_active() -> bool:
+    ts = tailscale_bin()
+    if not ts:
+        return False
+    res = run([ts, "serve", "status", "--json"])
+    if not res.ok:
+        res = run([ts, "serve", "status"])
+        return res.ok and "funnel" in res.out.lower()
+    try:
+        data = json.loads(res.out)
+    except json.JSONDecodeError:
+        return False
+    web = json.dumps(data).lower()
+    return "funnel" in web or bool(data.get("Web"))
+
+
+def _ts_install(cfg: Config, args) -> int:
+    require_root("gta tunnel ts-install")
+    if tailscale_bin():
+        print(f"tailscale 已安装: {tailscale_bin()}")
+        return 0
+
+    proxy = args.proxy or ""
+    apt = ["apt-get"]
+    if proxy:
+        apt = ["apt-get", "-o", f"Acquire::http::Proxy={proxy}",
+               "-o", f"Acquire::https::Proxy={proxy}"]
+
+    run(["install", "-d", "-m", "0755", "/usr/share/keyrings"])
+    key_dest = Path("/usr/share/keyrings/tailscale-archive-keyring.gpg")
+    ok, err = _fetch("https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg", key_dest, proxy)
+    if not ok:
+        print(f"下载 Tailscale GPG key 失败: {err}", file=sys.stderr)
+        return 1
+
+    Path("/etc/apt/sources.list.d/tailscale.list").write_text(
+        "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] "
+        "https://pkgs.tailscale.com/stable/ubuntu noble main\n"
+    )
+    res = run([*apt, "update"])
+    if not res.ok:
+        print(res.err, file=sys.stderr)
+        return 1
+    res = run([*apt, "install", "-y", "tailscale"])
+    if not res.ok:
+        print(res.err, file=sys.stderr)
+        return 1
+    systemctl_system("enable", "--now", "tailscaled")
+    print("tailscale 安装完成，服务 tailscaled 已启动")
+    return 0
+
+
+def _ts_up(cfg: Config, args) -> int:
+    require_root("gta tunnel ts-up")
+    ts = tailscale_bin()
+    if not ts:
+        raise SystemExit("tailscale 未安装，先运行 gta tunnel ts-install")
+    hostname = args.hostname or "gemini-task-agent"
+    print(f"正在登录 Tailscale（节点名 {hostname}）...")
+    print("浏览器会打开一个授权链接；若未自动打开，把终端里打印的 URL 粘贴到浏览器完成登录。")
+    # stream=True 让授权 URL 立刻可见；--accept-dns=false 避免改宿主 DNS
+    res = run([ts, "up", f"--hostname={hostname}", "--accept-dns=false"], stream=True)
+    if res.code != 0:
+        print("tailscale up 失败，见上方输出", file=sys.stderr)
+        return res.code
+    url = ts_url()
+    print(f"登录完成：{url or '(用 gta tunnel status 查看)'}")
+    return 0
+
+
+def _ts_serve(cfg: Config, args) -> int:
+    require_root("gta tunnel ts-serve")
+    ts = tailscale_bin()
+    if not ts:
+        raise SystemExit("tailscale 未安装，先运行 gta tunnel ts-install")
+
+    status = ts_status()
+    if (status.get("BackendState") or "") != "Running":
+        raise SystemExit("Tailscale 还没登录，先运行: sudo gta tunnel ts-up")
+
+    port = args.port or cfg.bridge_port
+    print(f"开启 Funnel：https://<节点>.ts.net -> http://{cfg.bridge_host}:{port}")
+    res = run([ts, "funnel", "--bg", str(port)], stream=True)
+    if res.code != 0:
+        print("Funnel 开启失败。若提示权限/属性问题，请到 Tailscale 管理台为该节点启用 HTTPS 与 Funnel 后重试。",
+              file=sys.stderr)
+        return res.code
+
+    name = dns_name_from_status(status)
+    if name:
+        persist(cfg, tunnel_mode="tailscale", tunnel_hostname=name)
+    url = ts_url()
+    print(f"\nFunnel 已就绪：{url}")
+    print(f"验证：curl {url}/healthz")
+    return 0
+
+
 def persist(cfg: Config, **values: str) -> None:
     path = config_path()
     lines, seen = [], set()
@@ -230,6 +358,9 @@ def cmd_tunnel(cfg: Config, args) -> int:
         "login": _login,
         "setup": _setup,
         "quick": _quick,
+        "ts-install": _ts_install,
+        "ts-up": _ts_up,
+        "ts-serve": _ts_serve,
         "status": _status,
         "uninstall": _uninstall,
     }[args.action](cfg, args)
@@ -319,6 +450,13 @@ def _status(cfg: Config, args) -> int:
         return 0
     active = systemctl_system("is-active", "cloudflared").out.strip()
     quick_active = systemctl_system("is-active", "cloudflared-quick").out.strip()
+    ts = tailscale_bin()
+    if ts:
+        data = ts_status()
+        print(f"tailscale   : {data.get('BackendState') or 'unknown'}  "
+              f"{ts_url() or '(未登录)'}  funnel={'on' if funnel_active() else 'off'}")
+    else:
+        print("tailscale   : 未安装（gta tunnel ts-install）")
     print(f"named 服务  : {active}")
     print(f"quick 服务  : {quick_active}")
     if quick_active == "active":
@@ -330,6 +468,9 @@ def _status(cfg: Config, args) -> int:
 
 def _uninstall(cfg: Config, args) -> int:
     require_root("gta tunnel uninstall")
+    if ts := tailscale_bin():
+        run([ts, "funnel", "off"])
+        run([ts, "serve", "reset"])
     for svc in ("cloudflared", "cloudflared-quick"):
         systemctl_system("disable", "--now", svc)
     for p in (UNIT, QUICK_UNIT, CF_CONFIG):

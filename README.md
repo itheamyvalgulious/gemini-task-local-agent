@@ -64,6 +64,13 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `gta tunnel quick` | 无域名模式：`*.trycloudflare.com` 随机地址（重启会变，`status` 显示当前值） | 是 |
 | `gta tunnel status` | cloudflared、证书、两种隧道服务与当前地址 | 否 |
 | `gta tunnel uninstall` | 停服务并删除本地配置（隧道本身用 `cloudflared tunnel delete` 删） | 是 |
+| `gta tunnel ts-install [--proxy URL]` | 安装 Tailscale（官方 apt 源）并启动 `tailscaled` | 是 |
+| `gta tunnel ts-up [--hostname NAME]` | 登录 Tailscale（终端打印授权链接，浏览器完成；`--accept-dns=false`） | 是 |
+| `gta tunnel ts-serve [--port N]` | 开启 Tailscale Funnel：`https://<节点>.<tailnet>.ts.net` → 本机 bridge | 是 |
+
+Cloudflare 拦截异常时可用 Tailscale Funnel 替代：远程 AI 无需登录任何 VPN，
+直接用 `https://<节点>.ts.net` 作为 BASE_URL；地址固定（不随重启变化），
+但 Funnel 是公开入口，唯一门禁仍是 Ed25519 签名。
 
 全局：`gta --config PATH <cmd>`，或环境变量 `GTA_CONFIG` / `GTA_STATE_DIR` / `GTA_VENV`。
 
