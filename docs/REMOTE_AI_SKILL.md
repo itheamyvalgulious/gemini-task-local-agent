@@ -71,9 +71,10 @@ def _headers(method, path, body):
             "Content-Type": "application/json"}
 
 def _req(method, path, payload=None, timeout=120):
+    # 签名只算 path、不算查询串（bridge 按 url.path 验签）
     body = json.dumps(payload).encode() if payload is not None else b""
     return httpx.request(method, BASE + path,
-                         content=body, headers=_headers(method, path, body),
+                         content=body, headers=_headers(method, path.split("?")[0], body),
                          timeout=timeout)
 
 def run(cmd, cwd="/projects", timeout_ms=60000):
