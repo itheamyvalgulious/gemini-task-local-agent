@@ -54,7 +54,7 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `gta new <name> [--image IMG] [--project DIR] [--cpus N] [--memory SIZE] [--pids N] [--render-node PATH] [--no-start] [--dry-run]` | 新建环境：分配回环端口（44801+）、生成 Ed25519 密钥对、生成 execd 令牌、渲染 Quadlet 并启动。同名重跑为幂等补启动（修正 verifier + 重写 unit + **restart**） | 是 |
 | `gta list [--json]` | 列出环境（状态、端口、GPU、有效 key 数） | 否 |
 | `gta edit <name> [--image/--cpus/--memory/--pids/--render-node/--device ...] [--enable\|--disable] [--regenerate-key] [--revoke-key KEY_ID]` | 修改环境属性并重启；轮换/吊销 key | 是 |
-| `gta run [--bridge-only]` | 启动 bridge（默认顺带启动所有启用环境） | 是 |
+| `gta run [--bridge-only] [--mode bridge\|mcp]` | 启动服务（默认顺带启动所有启用环境）；`--mode` 在 REST bridge 与 MCP 服务之间二选一（同端口，写入配置并重启） | 是 |
 | `gta status` | bridge 状态、安装版本漂移提示、隧道状态、每个环境的状态/端口/key 数 | 否 |
 | `gta stop [--envs]` | 停止 bridge（`--envs` 连环境容器一起停） | 是 |
 | `gta upgrade [--repo DIR] [--no-restart]` | 把当前仓库增量发布到系统 venv（复制安装）并重启 bridge；改依赖时改用 `setup --force-venv` | 是 |
@@ -67,6 +67,8 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `gta tunnel ts-install [--proxy URL]` | 安装 Tailscale（官方 apt 源）并启动 `tailscaled` | 是 |
 | `gta tunnel ts-up [--hostname NAME]` | 登录 Tailscale（终端打印授权链接，浏览器完成；`--accept-dns=false`） | 是 |
 | `gta tunnel ts-serve [--port N]` | 开启 Tailscale Funnel：`https://<节点>.<tailnet>.ts.net` → 本机 bridge | 是 |
+
+MCP 模式工具：`exec_sync/async`、`job_status/list/kill`、`file_upload/download`（同步+异步）、`file_result`、`image_view`，与 REST 共用签名与环境，详见 [docs/MCP.md](docs/MCP.md)。
 
 Cloudflare 拦截异常时可用 Tailscale Funnel 替代：远程 AI 无需登录任何 VPN，
 直接用 `https://<节点>.ts.net` 作为 BASE_URL；地址固定（不随重启变化），
@@ -150,3 +152,4 @@ podman build --network=host -t localhost/agent-dev:latest image/
 - [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md) — 手工部署/排障细节（推荐路径以 README 为准）
 - [docs/CLIENT.md](docs/CLIENT.md) — 云端签名与调用、图形环境示例
 - [docs/REMOTE_AI_SKILL.md](docs/REMOTE_AI_SKILL.md) — 给远程 AI 的操作手册（命令/文件/图片/图形全套接口，含可直接运行的 client.py）
+- [docs/MCP.md](docs/MCP.md) — MCP 模式：工具清单、签名方式与调用示例

@@ -53,6 +53,8 @@ class Config:
     tunnel_id: str = ""
     tunnel_mode: str = ""   # "" | "named" | "quick" | "tailscale"
     tunnel_proxy: str = ""  # tailscaled 出站代理；空=不配置（由 --proxy 或环境变量决定）
+    # 服务模式：bridge = REST 反代（默认）；mcp = MCP JSON-RPC 服务（同端口二选一）
+    service_mode: str = "bridge"
 
     @property
     def envs_dir(self) -> Path:

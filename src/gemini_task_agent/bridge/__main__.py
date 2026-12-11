@@ -9,8 +9,10 @@ from ..context import load
 
 def main() -> None:
     cfg = load()
+    app_path = ("gemini_task_agent.bridge.mcp_app:app"
+                if cfg.service_mode == "mcp" else "gemini_task_agent.bridge.app:app")
     uvicorn.run(
-        "gemini_task_agent.bridge.app:app",
+        app_path,
         host=cfg.bridge_host,
         port=cfg.bridge_port,
         log_level="info",

@@ -64,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="启动 bridge（顺带启动启用的环境）")
     r.add_argument("--bridge-only", action="store_true")
+    r.add_argument("--mode", choices=["bridge", "mcp"], default="",
+                   help="服务模式：bridge=REST 反代，mcp=MCP 服务（同端口二选一，会写入配置并重启）")
     r.set_defaults(func=service.cmd_run)
 
     st = sub.add_parser("status", help="查看 bridge 与环境状态")

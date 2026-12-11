@@ -15,16 +15,28 @@ def bridge_active() -> bool:
 
 
 def cmd_run(cfg: Config, args) -> int:
+    mode = getattr(args, "mode", "") or ""
     # 先起所有启用的环境（幂等）
     if not args.bridge_only:
         for env in list_envs(cfg):
             if env.enabled:
                 systemctl_user(cfg, "start", env.name)
-    res = systemctl_system("start", BRIDGE)
+    if mode:
+        from .tunnel import persist
+
+        persist(cfg, service_mode=mode)
+        res = systemctl_system("restart", BRIDGE)
+        label = "MCP 服务" if mode == "mcp" else "bridge"
+        endpoint = "/mcp" if mode == "mcp" else ""
+    else:
+        res = systemctl_system("start", BRIDGE)
+        label = "MCP 服务" if cfg.service_mode == "mcp" else "bridge"
+        endpoint = "/mcp" if cfg.service_mode == "mcp" else ""
     if not res.ok:
         print(res.err.strip())
         return 1
-    print(f"bridge 已启动: http://{cfg.bridge_host}:{cfg.bridge_port}")
+    print(f"{label} 已启动（模式 {mode or cfg.service_mode}）: "
+          f"http://{cfg.bridge_host}:{cfg.bridge_port}{endpoint}")
     return 0
 
 
@@ -42,7 +54,7 @@ def cmd_status(cfg: Config, args) -> int:
 
     info = drift(cfg)
     print(f"bridge : {'running' if bridge_active() else 'stopped'}  "
-          f"http://{cfg.bridge_host}:{cfg.bridge_port}")
+          f"http://{cfg.bridge_host}:{cfg.bridge_port}  mode={cfg.service_mode}")
     print(
         f"version: installed={info['installed'] or '-'} built={info['built'] or '-'} "
         f"source={info['source'] or '-'} git={info['git'] or '-'}"
