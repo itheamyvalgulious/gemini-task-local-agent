@@ -308,11 +308,80 @@ async def auth_server_metadata(request: Request) -> dict:
     return {
         "issuer": origin,
         "token_endpoint": f"{origin}/oauth/token",
-        "grant_types_supported": ["client_credentials"],
-        "response_types_supported": [],
+        "authorization_endpoint": f"{origin}/oauth/authorize",
+        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256", "plain"],
         "scopes_supported": ["mcp"],
         "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
     }
+
+
+@app.get("/oauth/authorize")
+async def oauth_authorize_page(request: Request) -> Response:
+    """授权页：展示 client 与环境，用户点「同意」后回调客户端 redirect_uri。"""
+    import html as _html
+
+    from fastapi.responses import HTMLResponse
+
+    q = request.query_params
+    client_id = q.get("client_id", "")
+    client = oauth.get_client(_cfg(), client_id)
+    if client is None or q.get("response_type") != "code":
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    redirect_uri = q.get("redirect_uri", "")
+    if not redirect_uri:
+        return JSONResponse({"error": "invalid_request", "error_description": "redirect_uri required"},
+                            status_code=400)
+
+    def esc(v):
+        return _html.escape(v or "", quote=True)
+
+    hidden = "".join(
+        f'<input type="hidden" name="{k}" value="{esc(q.get(k, ""))}">'
+        for k in ("client_id", "redirect_uri", "state", "code_challenge",
+                  "code_challenge_method", "scope", "response_type")
+    )
+    body = f"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>授权 MCP 服务器</title></head><body>
+<h2>授权访问</h2>
+<p>客户端 <b>{esc(client_id)}</b> 请求操作环境 <b>{esc(client['env'])}</b>（执行命令、传输文件、查看图片）。</p>
+<form method="post" action="/oauth/authorize">{hidden}
+<button name="approve" value="1">同意授权</button>
+<button name="approve" value="">拒绝</button>
+</form></body></html>"""
+    return HTMLResponse(body)
+
+
+@app.post("/oauth/authorize")
+async def oauth_authorize_submit(request: Request) -> Response:
+    from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+
+    from fastapi.responses import RedirectResponse
+
+    raw = (await request.body()).decode("utf-8", "replace")
+    form = {k: v[0] for k, v in parse_qs(raw).items()}
+
+    def redirect_with(params: dict) -> Response:
+        parsed = urlparse(form.get("redirect_uri", ""))
+        query = dict(parse_qs(parsed.query))
+        query.update({k: [v] for k, v in params.items() if v})
+        return RedirectResponse(urlunparse(parsed._replace(query=urlencode(query, doseq=True))),
+                                status_code=302)
+
+    client_id = form.get("client_id", "")
+    client = oauth.get_client(_cfg(), client_id)
+    if client is None:
+        return JSONResponse({"error": "invalid_client"}, status_code=400)
+
+    if form.get("approve") != "1":
+        return redirect_with({"error": "access_denied", "state": form.get("state", "")})
+
+    code = oauth.create_code(
+        _cfg(), client, form.get("redirect_uri", ""),
+        form.get("code_challenge", ""), form.get("code_challenge_method", "plain") or "plain",
+    )
+    return redirect_with({"code": code, "state": form.get("state", "")})
 
 
 @app.post("/oauth/token")
@@ -338,20 +407,41 @@ async def oauth_token(request: Request) -> Response:
         except Exception:
             pass
 
-    if str(form.get("grant_type") or "") != "client_credentials":
+    grant = str(form.get("grant_type") or "")
+    if grant not in ("client_credentials", "authorization_code", "refresh_token"):
         return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
 
     client = oauth.verify_client(_cfg(), client_id, client_secret)
     if client is None:
         return JSONResponse({"error": "invalid_client"}, status_code=401)
 
+    refresh_token = ""
+    if grant == "authorization_code":
+        consumed = oauth.consume_code(
+            _cfg(), str(form.get("code") or ""), client_id,
+            str(form.get("redirect_uri") or ""),
+            str(form.get("code_verifier") or ""),
+        )
+        if consumed is None:
+            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+        refresh_token = oauth.issue_refresh(_cfg(), client_id, client["env"])
+    elif grant == "refresh_token":
+        rotated = oauth.rotate_refresh(
+            _cfg(), str(form.get("refresh_token") or ""), client_id)
+        if rotated is None:
+            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+        refresh_token = rotated["refresh_token"]
+
     token, ttl = oauth.issue_token(_cfg(), client)
-    return JSONResponse({
+    body_out = {
         "access_token": token,
         "token_type": "Bearer",
         "expires_in": ttl,
         "scope": "mcp",
-    })
+    }
+    if refresh_token:
+        body_out["refresh_token"] = refresh_token
+    return JSONResponse(body_out)
 
 
 # --------------------------------------------------------------- 工具定义

@@ -23,7 +23,19 @@ MCP 模式**不走** REST 的 Ed25519 签名，用 MCP 规范的 OAuth：
    # 输出 {"env": "enva", "client_id": "enva-xxxx", "client_secret": "<只显示一次>", ...}
    ```
 
-2. 客户端拿 id+key 向令牌端点换 access token（1 小时有效，过期重新换）：
+2. 换 access token，两种流程都可以：
+
+   **A. 授权码流程（浏览器型客户端，如 Gemini）**——在 MCP 客户端里填
+   server URL 与上面的 client_id/client_secret 后，客户端会把浏览器带到
+   `GET /oauth/authorize` 授权页，你点「同意授权」即回调客户端，
+   客户端再用授权码 + PKCE verifier + secret 向 `/oauth/token` 换
+   access_token 与 refresh_token（令牌过期时自动用 refresh_token 续期，
+   不需要你重新点）。元数据端点声明了这个流程：
+   `/.well-known/oauth-authorization-server` 含 `authorization_endpoint`、
+   `response_types_supported=["code"]` 与 `code_challenge_methods_supported=["S256","plain"]`。
+
+   **B. client_credentials（脚本型客户端）**——拿 id+key 直接换，1 小时有效，
+   过期重新换即可：
 
    ```bash
    curl -s -X POST https://<host>/oauth/token \

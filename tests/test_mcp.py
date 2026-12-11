@@ -246,3 +246,74 @@ def test_wrong_client_secret_rejected(env_setup):
     resp = asyncio.run(go())
     assert resp.status_code == 401
     assert resp.json()["error"] == "invalid_client"
+
+
+def test_authorization_code_flow_with_pkce(env_setup):
+    import base64 as _b64
+    import hashlib
+    from urllib.parse import parse_qs, urlparse
+
+    client_id, client_secret = env_setup
+    verifier = "test-verifier-" + "x" * 32
+    challenge = _b64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    redirect_uri = "https://client.example/callback"
+
+    async def go():
+        async with _client() as client:
+            # 元数据应声明授权端点与 code 流程
+            meta = await client.get("/.well-known/oauth-authorization-server")
+            assert meta.status_code == 200
+            body = meta.json()
+            assert body["authorization_endpoint"].endswith("/oauth/authorize")
+            assert "code" in body["response_types_supported"]
+            assert "S256" in body["code_challenge_methods_supported"]
+
+            # 授权页可打开并显示同意按钮
+            page = await client.get("/oauth/authorize", params={
+                "response_type": "code", "client_id": client_id,
+                "redirect_uri": redirect_uri, "state": "xyz",
+                "code_challenge": challenge, "code_challenge_method": "S256",
+            })
+            assert page.status_code == 200
+            assert "同意授权" in page.text
+
+            # 同意 → 302 回调带 code
+            approve = await client.post("/oauth/authorize", data={
+                "approve": "1", "client_id": client_id,
+                "redirect_uri": redirect_uri, "state": "xyz",
+                "code_challenge": challenge, "code_challenge_method": "S256",
+            }, follow_redirects=False)
+            assert approve.status_code == 302
+            loc = urlparse(approve.headers["location"])
+            params = parse_qs(loc.query)
+            assert params["state"] == ["xyz"]
+            code = params["code"][0]
+
+            # 换 token（授权码 + PKCE verifier + secret）
+            tok = await client.post("/oauth/token", data={
+                "grant_type": "authorization_code", "code": code,
+                "redirect_uri": redirect_uri, "code_verifier": verifier,
+                "client_id": client_id, "client_secret": client_secret,
+            })
+            assert tok.status_code == 200, tok.text
+            data = tok.json()
+            assert data["access_token"] and data["refresh_token"]
+
+            # refresh 轮换拿到新 access_token
+            refreshed = await client.post("/oauth/token", data={
+                "grant_type": "refresh_token",
+                "refresh_token": data["refresh_token"],
+                "client_id": client_id, "client_secret": client_secret,
+            })
+            assert refreshed.status_code == 200, refreshed.text
+            new_token = refreshed.json()["access_token"]
+
+            # 新 token 能列工具
+            tools = await client.post("/mcp", json={
+                "jsonrpc": "2.0", "id": 9, "method": "tools/list"},
+                headers={"Authorization": f"Bearer {new_token}"})
+            assert tools.status_code == 200
+            return tools
+
+    tools = asyncio.run(go())
+    assert tools.json()["result"]["tools"]
