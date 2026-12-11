@@ -60,7 +60,8 @@ def generate_token(cfg: Config, name: str) -> str:
     kid = secrets.token_hex(4)
     nonce = secrets.token_hex(8)
     plain = secrets.token_urlsafe(32)
-    verifier = f"sha256:{kid}:{nonce}:{hashlib.sha256((nonce + plain).encode()).hexdigest()}"
+    # execd 只认 sha256(plain)；kid/nonce 仅作标识，不参与哈希（已对照 execd router.go 核实）
+    verifier = f"sha256:{kid}:{nonce}:{hashlib.sha256(plain.encode()).hexdigest()}"
     d = cfg.envs_dir / name
     d.mkdir(parents=True, exist_ok=True)
     (d / "token.verifier").write_text(verifier + "\n")
@@ -68,6 +69,31 @@ def generate_token(cfg: Config, name: str) -> str:
     plain_file = d / "token"
     plain_file.write_text(plain + "\n")
     plain_file.chmod(0o640)
+    return verifier
+
+
+def fix_token_verifier(cfg: Config, name: str) -> str:
+    """用已存明文 token 重算 verifier（修正旧版本 nonce+plain 的错误公式）。
+
+    不更换明文 token，因此 bridge 与容器重启后仍然匹配。
+    返回正确的 verifier 字符串。
+    """
+    d = cfg.envs_dir / name
+    plain_file = d / "token"
+    verifier_file = d / "token.verifier"
+    if not plain_file.is_file():
+        raise SystemExit(f"缺少 execd token 文件: {plain_file}，删除环境目录后重建")
+    plain = plain_file.read_text().strip()
+
+    kid, nonce = secrets.token_hex(4), secrets.token_hex(8)
+    if verifier_file.is_file():
+        parts = verifier_file.read_text().strip().split(":")
+        if len(parts) == 4 and parts[1] and parts[2]:
+            kid, nonce = parts[1], parts[2]
+
+    verifier = f"sha256:{kid}:{nonce}:{hashlib.sha256(plain.encode()).hexdigest()}"
+    verifier_file.write_text(verifier + "\n")
+    verifier_file.chmod(0o644)
     return verifier
 
 
@@ -132,10 +158,10 @@ def cmd_new(cfg: Config, args) -> int:
         env = Environment.load(cfg, args.name)
         print(f"环境已存在: {env.name}（端口 {env.port}，key: {', '.join(k.id for k in env.active_keys) or '无'}）")
         if not args.no_start:
-            verifier = (cfg.envs_dir / env.name / "token.verifier")
-            if verifier.is_file():
+            if (cfg.envs_dir / env.name / "token").is_file():
+                verifier = fix_token_verifier(cfg, env.name)
                 ensure_token_perms(cfg, env.name)
-                _write_unit(cfg, env, verifier.read_text().strip())
+                _write_unit(cfg, env, verifier)
                 start_env(cfg, env.name)
                 print("已确保服务启动；需要新私钥请用: sudo gta edit %s --regenerate-key" % env.name)
         return 0
@@ -243,7 +269,7 @@ def cmd_edit(cfg: Config, args) -> int:
         changed = True
         if not args.enable:
             stop_env(cfg, env.name, disable=True)
-            _write_unit(cfg, env, (cfg.envs_dir / env.name / "token.verifier").read_text().strip(), install=False)
+            _write_unit(cfg, env, fix_token_verifier(cfg, env.name), install=False)
             systemctl_user(cfg, "daemon-reload")
         else:
             start_env(cfg, env.name)
@@ -276,7 +302,8 @@ def cmd_edit(cfg: Config, args) -> int:
         return 0
 
     env.save(cfg)
-    verifier = (cfg.envs_dir / env.name / "token.verifier").read_text().strip()
+    verifier = fix_token_verifier(cfg, env.name)
+    ensure_token_perms(cfg, env.name)
     _write_unit(cfg, env, verifier, install=env.enabled)
     if env.enabled:
         restart = True
