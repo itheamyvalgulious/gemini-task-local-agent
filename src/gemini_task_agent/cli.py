@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force-venv", action="store_true", help="重建 /opt/gemini-task-agent/venv")
     s.add_argument("--skip-image", action="store_true", help="不构建容器镜像")
     s.add_argument("--rebuild-image", action="store_true", help="强制重新构建容器镜像")
+    s.add_argument("--build-proxy", default="", help="构建时使用的 HTTP(S) 代理，如 http://127.0.0.1:7892")
+    s.add_argument("--apt-mirror", default="", help="构建时替换 Ubuntu 源，如 https://mirrors.tuna.tsinghua.edu.cn/ubuntu")
     s.set_defaults(func=setup_cmd.cmd_setup)
 
     n = sub.add_parser("new", help="创建新环境并生成 Ed25519 密钥对（需要 root）")

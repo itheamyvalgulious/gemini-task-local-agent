@@ -65,7 +65,15 @@ def run(
     return res
 
 
-def as_agent(cfg: Config, cmd: list[str], *, check: bool = False, noninteractive: bool = False) -> Result:
+def as_agent(
+    cfg: Config,
+    cmd: list[str],
+    *,
+    check: bool = False,
+    noninteractive: bool = False,
+    extra_env: dict[str, str] | None = None,
+    stream: bool = False,
+) -> Result:
     """以 agent_user 身份执行，并把运行环境作为参数传给它。
 
     注意：sudo 默认会清掉环境变量，所以 XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS
@@ -79,8 +87,9 @@ def as_agent(cfg: Config, cmd: list[str], *, check: bool = False, noninteractive
         f"DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus",
         f"HOME={pw.pw_dir}",
     ]
+    assignments += [f"{k}={v}" for k, v in (extra_env or {}).items()]
     sudo = ["sudo", "-n"] if noninteractive else ["sudo"]
-    return run([*sudo, "-u", cfg.agent_user, *assignments, *cmd], check=check)
+    return run([*sudo, "-u", cfg.agent_user, *assignments, *cmd], check=check, stream=stream)
 
 
 def ensure_user_manager(cfg: Config) -> None:

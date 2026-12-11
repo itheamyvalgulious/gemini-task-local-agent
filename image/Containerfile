@@ -13,6 +13,13 @@ FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# 可选：构建时替换 Ubuntu 源（例如 https://mirrors.tuna.tsinghua.edu.cn/ubuntu）
+ARG APT_MIRROR=""
+RUN if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s|http://archive.ubuntu.com/ubuntu|${APT_MIRROR}|g; s|http://security.ubuntu.com/ubuntu|${APT_MIRROR}|g" \
+        /etc/apt/sources.list.d/ubuntu.sources; \
+    fi
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git tmux rsync jq unzip less procps htop tree \
       build-essential pkg-config cmake \

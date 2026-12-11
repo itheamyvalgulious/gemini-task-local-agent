@@ -39,6 +39,8 @@ class Setup:
         force_venv: bool = False,
         skip_image: bool = False,
         rebuild_image: bool = False,
+        build_proxy: str = "",
+        apt_mirror: str = "",
     ):
         self.cfg = cfg
         self.dry_run = dry_run
@@ -46,6 +48,8 @@ class Setup:
         self.force_venv = force_venv
         self.skip_image = skip_image
         self.rebuild_image = rebuild_image
+        self.build_proxy = build_proxy or self.cfg.build_proxy
+        self.apt_mirror = apt_mirror or self.cfg.apt_mirror
         self.steps: list[Step] = []
 
     def record(self, name: str, changed: bool, message: str = "") -> None:
@@ -169,6 +173,8 @@ class Setup:
             f'memory = "{self.cfg.memory}"\n'
             f"pids = {self.cfg.pids}\n"
             f'render_node = "{self.cfg.render_node}"\n'
+            f'build_proxy = "{self.cfg.build_proxy}"\n'
+            f'apt_mirror = "{self.cfg.apt_mirror}"\n'
         )
         self.record(f"配置 {config_path()}", self._write(config_path(), text))
 
@@ -263,10 +269,21 @@ class Setup:
                 for f in files:
                     (Path(root) / f).chmod(0o644)
 
-            res = as_agent(
-                self.cfg,
-                ["podman", "build", "--network=host", "-t", tag, str(ctx)],
-            )
+            build_cmd = ["podman", "build", "--network=host", "-t", tag]
+            if self.apt_mirror:
+                build_cmd += ["--build-arg", f"APT_MIRROR={self.apt_mirror}"]
+            build_cmd.append(str(ctx))
+
+            extra_env = {}
+            if self.build_proxy:
+                extra_env = {
+                    "http_proxy": self.build_proxy,
+                    "https_proxy": self.build_proxy,
+                    "HTTP_PROXY": self.build_proxy,
+                    "HTTPS_PROXY": self.build_proxy,
+                    "no_proxy": "localhost,127.0.0.1",
+                }
+            res = as_agent(self.cfg, build_cmd, extra_env=extra_env, stream=True)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         if not res.ok:
@@ -311,5 +328,7 @@ def cmd_setup(cfg: Config, args) -> int:
         force_venv=getattr(args, "force_venv", False),
         skip_image=getattr(args, "skip_image", False),
         rebuild_image=getattr(args, "rebuild_image", False),
+        build_proxy=getattr(args, "build_proxy", "") or "",
+        apt_mirror=getattr(args, "apt_mirror", "") or "",
     )
     return setup.run_all()

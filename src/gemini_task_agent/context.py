@@ -44,6 +44,9 @@ class Config:
     # 默认设备与 render node
     devices: tuple[str, ...] = ("nvidia.com/gpu=all",)
     render_node: str = "/dev/dri/renderD129"
+    # 镜像构建：代理与 apt 镜像源（留空表示直连官方源）
+    build_proxy: str = ""
+    apt_mirror: str = ""
 
     @property
     def envs_dir(self) -> Path:
