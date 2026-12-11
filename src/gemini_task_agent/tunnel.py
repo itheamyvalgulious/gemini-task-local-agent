@@ -251,17 +251,34 @@ def funnel_active() -> bool:
     return "funnel" in web or bool(data.get("Web"))
 
 
-def _ensure_tailscale_proxy(proxy: str) -> bool:
-    """给 tailscaled 配代理并重启守护进程。
+def _resolve_proxy(cfg: Config, explicit: str) -> str:
+    """代理优先级：--proxy 参数 > 配置 tunnel_proxy > HTTPS_PROXY 环境变量 > 不配。"""
+    if explicit:
+        persist(cfg, tunnel_proxy=explicit)
+        cfg = Config(**{**cfg.__dict__, "tunnel_proxy": explicit})
+        return explicit
+    if cfg.tunnel_proxy:
+        return cfg.tunnel_proxy
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        if os.environ.get(key):
+            return os.environ[key]
+    return ""
 
-    本机 TUN 会让 systemd 服务直连控制平面超时，而本地 7891 代理可达。
-    只有在配置变化时才重启 tailscaled。
+
+def _ensure_tailscale_proxy(proxy: str) -> bool:
+    """给 tailscaled 配代理并重启守护进程（仅配置变化时）。
+
+    顺带写入 GODEBUG=tlsmlkem=0：新版 Go 的 TLS ClientHello 含 ML-KEM
+    密钥共享，某些代理/中间盒会在握手处卡死（已在本机复现并验证）。
     """
+    if not proxy:
+        return False
     content = (
         "[Service]\n"
         f"Environment=HTTPS_PROXY={proxy}\n"
         f"Environment=HTTP_PROXY={proxy}\n"
         "Environment=NO_PROXY=localhost,127.0.0.1,100.64.0.0/10\n"
+        "Environment=GODEBUG=tlsmlkem=0\n"
     )
     if TAILSCALE_PROXY_CONF.is_file() and TAILSCALE_PROXY_CONF.read_text() == content:
         return False
@@ -304,7 +321,7 @@ def _ts_install(cfg: Config, args) -> int:
         print(res.err, file=sys.stderr)
         return 1
     systemctl_system("enable", "--now", "tailscaled")
-    proxy = args.proxy if hasattr(args, "proxy") else ""
+    proxy = _resolve_proxy(cfg, getattr(args, "proxy", ""))
     if proxy:
         _ensure_tailscale_proxy(proxy)
     print("tailscale 安装完成，服务 tailscaled 已启动")
@@ -316,7 +333,7 @@ def _ts_up(cfg: Config, args) -> int:
     ts = tailscale_bin()
     if not ts:
         raise SystemExit("tailscale 未安装，先运行 gta tunnel ts-install")
-    proxy = getattr(args, "proxy", "") or "http://127.0.0.1:7891"
+    proxy = _resolve_proxy(cfg, getattr(args, "proxy", ""))
     if _ensure_tailscale_proxy(proxy):
         print(f"已为 tailscaled 配置代理 {proxy} 并重启守护进程")
     hostname = args.hostname or "gemini-task-agent"

@@ -51,7 +51,8 @@ class Config:
     tunnel_name: str = "gta"
     tunnel_hostname: str = ""
     tunnel_id: str = ""
-    tunnel_mode: str = ""   # "" | "named" | "quick"
+    tunnel_mode: str = ""   # "" | "named" | "quick" | "tailscale"
+    tunnel_proxy: str = ""  # tailscaled 出站代理；空=不配置（由 --proxy 或环境变量决定）
 
     @property
     def envs_dir(self) -> Path:

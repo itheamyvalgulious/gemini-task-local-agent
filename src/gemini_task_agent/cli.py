@@ -88,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     tsi.add_argument("--proxy", default="", help="apt 下载代理，如 http://127.0.0.1:7892")
     tsu = tsub.add_parser("ts-up", help="登录 Tailscale（需要 root，会打印授权链接）")
     tsu.add_argument("--hostname", default="", help="节点名，默认 gemini-task-agent")
-    tsu.add_argument("--proxy", default="", help="tailscaled 出站代理，默认 http://127.0.0.1:7891（留空字符串禁用）")
+    tsu.add_argument("--proxy", default="", help="tailscaled 出站代理（不填则用配置 tunnel_proxy 或 HTTPS_PROXY 环境变量，都没有则不配代理）")
     tss = tsub.add_parser("ts-serve", help="开启 Tailscale Funnel 公开 HTTPS（需要 root）")
     tss.add_argument("--port", type=int, default=0, help="本机上游端口，默认 bridge 端口")
     tsub.add_parser("status", help="查看隧道状态")
