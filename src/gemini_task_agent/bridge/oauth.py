@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import secrets
 import sqlite3
 import time
@@ -24,7 +25,21 @@ TOKEN_TTL = 3600
 
 def _db(cfg: Config) -> sqlite3.Connection:
     cfg.bridge_dir.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(cfg.bridge_dir / "oauth.db")
+    db_path = cfg.bridge_dir / "oauth.db"
+    conn = sqlite3.connect(db_path)
+    if os.geteuid() == 0:
+        # CLI 以 root 运行时建的文件必须交还给 agent_user，否则常驻服务（agentdev）写不进去
+        try:
+            import pwd
+
+            pw = pwd.getpwnam(cfg.agent_user)
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                target = Path(str(db_path) + suffix)
+                if target.exists():
+                    os.chown(target, pw.pw_uid, pw.pw_gid)
+                    target.chmod(0o640)
+        except Exception:
+            pass
     conn.execute(
         """CREATE TABLE IF NOT EXISTS mcp_clients (
             client_id TEXT PRIMARY KEY, secret_hash TEXT, salt TEXT,

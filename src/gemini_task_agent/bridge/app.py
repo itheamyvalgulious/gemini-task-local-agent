@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -36,7 +37,20 @@ def _envs(cfg: Config) -> dict[str, Environment]:
 
 def _db(cfg: Config) -> sqlite3.Connection:
     cfg.bridge_dir.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(cfg.bridge_dir / "nonces.db")
+    db_path = cfg.bridge_dir / "nonces.db"
+    conn = sqlite3.connect(db_path)
+    if os.geteuid() == 0:
+        try:
+            import pwd
+
+            pw = pwd.getpwnam(cfg.agent_user)
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                target = Path(str(db_path) + suffix)
+                if target.exists():
+                    os.chown(target, pw.pw_uid, pw.pw_gid)
+                    target.chmod(0o640)
+        except Exception:
+            pass
     conn.execute("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, ts INTEGER)")
     return conn
 
