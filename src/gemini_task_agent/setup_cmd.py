@@ -250,8 +250,11 @@ class Setup:
         # 复制到 agent_user 可读的临时目录，避免仓库在私有家目录下时构建失败
         import tempfile
 
-        with tempfile.TemporaryDirectory(prefix="gta-build-") as tmp:
-            ctx = Path(tmp) / "image"
+        tmp = Path(tempfile.mkdtemp(prefix="gta-build-"))
+        try:
+            # agent_user 需要能进入构建上下文，临时目录本身必须是 755（mkdtemp 默认 700）
+            tmp.chmod(0o755)
+            ctx = tmp / "image"
             shutil.copytree(src, ctx)
             for root, dirs, files in os.walk(ctx):
                 Path(root).chmod(0o755)
@@ -264,6 +267,8 @@ class Setup:
                 self.cfg,
                 ["podman", "build", "--network=host", "-t", tag, str(ctx)],
             )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         if not res.ok:
             print(res.err, file=sys.stderr)
             raise RuntimeError(f"镜像 {tag} 构建失败，setup 中止")
