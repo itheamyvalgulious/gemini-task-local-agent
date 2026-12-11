@@ -20,6 +20,7 @@ CDI_SCRIPT = Path("/usr/local/bin/nvidia-cdi-podman-fix")
 CDI_SERVICE = Path("/etc/systemd/system/nvidia-cdi-podman-fix.service")
 CDI_PATH_UNIT = Path("/etc/systemd/system/nvidia-cdi-podman-fix.path")
 BRIDGE_UNIT = Path("/etc/systemd/system/gemini-task-bridge.service")
+DRI_RULE = Path("/etc/udev/rules.d/70-gta-dri.rules")
 
 
 
@@ -76,6 +77,7 @@ class Setup:
         self.ensure_user_manager()
         self.harden_home()
         self.strip_privileged_groups()
+        self.ensure_dri_perms()
         self.ensure_state_dirs()
         self.ensure_config()
         self.ensure_cdi_patch()
@@ -149,6 +151,27 @@ class Setup:
                     run(["gpasswd", "-d", name, group])
                 changed = True
         self.record("特权组收口", changed, "已移出 sudo/docker/wheel" if changed else "无")
+
+    def ensure_dri_perms(self) -> None:
+        """rootless 容器里的 root 映射到 agentdev，进不了 0660 的 /dev/dri 节点。
+
+        sway/wlroots 的 GBM 需要打开 render node；这里用 udev 把 DRM 节点
+        放到 0666（与本机 /dev/nvidia* 现状一致），重启后仍生效。
+        """
+        content = 'KERNEL=="renderD*", MODE="0666"\nKERNEL=="card[0-9]*", MODE="0666"\n'
+        changed = self._write(DRI_RULE, content)
+        applied_now = False
+        for node in ("/dev/dri/renderD129", "/dev/dri/card1"):
+            p = Path(node)
+            if p.is_file() and p.stat().st_mode & 0o777 != 0o666:
+                applied_now = True
+                if not self.dry_run:
+                    p.chmod(0o666)
+        if changed and not self.dry_run:
+            run(["udevadm", "control", "--reload-rules"])
+            run(["udevadm", "trigger", "--subsystem-match=drm"])
+        self.record("DRM 节点权限", changed or applied_now,
+                    "0666，agentdev 容器可打开 GPU render node" if (changed or applied_now) else "已是 0666")
 
     def ensure_state_dirs(self) -> None:
         name = self.cfg.agent_user
