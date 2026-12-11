@@ -38,8 +38,8 @@ class Config:
     # bridge 数据目录
     state_dir: Path = field(default_factory=state_dir)
     # 默认资源限制
-    cpus: str = "8"
-    memory: str = "24g"
+    cpus: str = "6"
+    memory: str = "12g"
     pids: int = 4096
     # 默认设备与 render node
     devices: tuple[str, ...] = ("nvidia.com/gpu=all",)

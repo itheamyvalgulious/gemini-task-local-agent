@@ -6,7 +6,7 @@ After=network-online.target
 Image=%(image)s
 ContainerName=%(container)s
 PublishPort=127.0.0.1:%(port)d:44772
-Volume=%(project_dir)s:/projects:Z
+Volume=%(project_dir)s:/projects
 Volume=%(container)s-cache:/cache
 AddDevice=%(device)s
 Environment=WLR_BACKENDS=headless

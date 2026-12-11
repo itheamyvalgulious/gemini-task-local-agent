@@ -31,7 +31,7 @@ class Environment:
     port: int = 0
     project_dir: str = ""
     cpus: str = "8"
-    memory: str = "24g"
+    memory: str = "12g"
     pids: int = 4096
     devices: list[str] = field(default_factory=lambda: ["nvidia.com/gpu=all"])
     render_node: str = "/dev/dri/renderD129"
