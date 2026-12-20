@@ -17,6 +17,7 @@ import os
 import secrets
 import sqlite3
 import time
+from pathlib import Path
 
 from ..context import Config
 
