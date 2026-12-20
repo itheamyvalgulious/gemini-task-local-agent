@@ -8,7 +8,7 @@ import sys
 
 from . import __version__
 from . import context
-from . import env_cmd, service, setup_cmd, tunnel, upgrade
+from . import ctl, env_cmd, service, setup_cmd, tunnel, upgrade
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -28,9 +28,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--rebuild-image", action="store_true", help="强制重新构建容器镜像")
     s.add_argument("--build-proxy", default="", help="构建时使用的 HTTP(S) 代理，如 http://127.0.0.1:7892")
     s.add_argument("--apt-mirror", default="", help="构建时替换 Ubuntu 源，如 https://mirrors.tuna.tsinghua.edu.cn/ubuntu")
+    s.add_argument("--ctl-user", action="append", default=[], help="额外允许免 sudo 操作本地控制套接字的宿主用户（可重复）")
+    s.add_argument("--no-restart", action="store_true", help="不停止或重启正在运行的 bridge（避免中断当前在线环境），仅配置并启用免 root 控制套接字")
     s.set_defaults(func=setup_cmd.cmd_setup)
 
-    n = sub.add_parser("new", help="创建新环境并生成 Ed25519 密钥对（需要 root）")
+    n = sub.add_parser("new", help="创建新环境并生成 Ed25519 密钥对")
     n.add_argument("name")
     n.add_argument("--image")
     n.add_argument("--project", help="项目目录（默认 <agent_home>/projects/<name>）")
@@ -46,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(func=env_cmd.cmd_list)
 
-    e = sub.add_parser("edit", help="修改环境属性（需要 root）")
+    e = sub.add_parser("edit", help="修改环境属性")
     e.add_argument("name")
     e.add_argument("--image")
     e.add_argument("--cpus")
@@ -113,6 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     cfg = context.load()
     try:
         return args.func(cfg, args)
+    except ctl.CtlError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     except PermissionError as exc:
         print(f"权限不足: {exc}", file=sys.stderr)
         return 1

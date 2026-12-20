@@ -20,14 +20,14 @@ Podman 4.9.3 rootless + CDI GPU 透传；本地与公网隧道端到端签名调
 python3 -m venv .venv
 .venv/bin/pip install -e '.[bridge]'
 
-# 2. 幂等配置宿主：建 agentdev 账户、收权限、装 CDI 补丁、构建镜像、装 bridge 服务
+# 2. 一次性配置宿主（建 agentdev 账户、配本地控制套接字、装 CDI 补丁、构建镜像、装 user 服务）
 sudo .venv/bin/gta setup
 
-# 3. 建环境（生成 Ed25519 密钥对，输出私钥路径；私钥只写调用者家目录 0600）
-sudo .venv/bin/gta new enva
+# 3. 建环境（免 sudo；生成 Ed25519 密钥对，私钥只写调用者家目录 0600）
+.venv/bin/gta new enva
 
-# 4. 启动 bridge（顺带启动所有启用的环境）
-sudo .venv/bin/gta run
+# 4. 启动 bridge（免 sudo；顺带启动所有启用的环境）
+.venv/bin/gta run
 
 # 5. 公网入口（二选一）
 sudo .venv/bin/gta tunnel install                 # 无域名：随机 trycloudflare 地址
@@ -50,13 +50,13 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 
 | 命令 | 说明 | 需要 root |
 |---|---|---|
-| `gta setup [--skip-image] [--rebuild-image] [--force-venv] [--editable] [--build-proxy URL] [--apt-mirror URL] [--dry-run]` | 幂等配置宿主：`agentdev` 账户、linger、subuid、家目录收口、特权组收口、状态目录、配置文件、CDI 补丁（自动重打）、DRM 节点 udev 规则、bridge venv 与 systemd、`agentdev` 身份构建镜像 | 是 |
-| `gta new <name> [--image IMG] [--project DIR] [--cpus N] [--memory SIZE] [--pids N] [--render-node PATH] [--no-start] [--dry-run]` | 新建环境：分配回环端口（44801+）、生成 Ed25519 密钥对、生成 execd 令牌、渲染 Quadlet 并启动。同名重跑为幂等补启动（修正 verifier + 重写 unit + **restart**） | 是 |
+| `gta setup [--skip-image] [--rebuild-image] [--force-venv] [--editable] [--build-proxy URL] [--apt-mirror URL] [--ctl-user USER] [--no-restart] [--dry-run]` | 幂等配置宿主：`agentdev` 账户、linger、subuid、家目录收口、特权组收口、状态目录与 `ctl` ACL、配置文件、CDI 补丁、DRM 节点 udev 规则、bridge venv、`agentdev` user systemd（`bridge` 与 `gta-ctl.socket`）、构建镜像（在线环境不想中断可用 `--no-restart`） | 是 |
+| `gta new <name> [--image IMG] [--project DIR] [--cpus N] [--memory SIZE] [--pids N] [--render-node PATH] [--no-start] [--dry-run]` | 新建环境：通过本地控制套接字由 `agentdev` 分配回环端口（44801+）、生成 execd 令牌、渲染 Quadlet 并启动；私钥只在调用者家目录落盘。同名重跑为幂等补启动 | 否 |
 | `gta list [--json]` | 列出环境（状态、端口、GPU、有效 key 数） | 否 |
-| `gta edit <name> [--image/--cpus/--memory/--pids/--render-node/--device ...] [--enable\|--disable] [--regenerate-key] [--revoke-key KEY_ID]` | 修改环境属性并重启；轮换/吊销 key | 是 |
-| `gta run [--bridge-only] [--mode bridge\|mcp\|both]` | 启动服务（默认顺带启动所有启用环境）；`--mode` 在 REST bridge 与 MCP 服务之间二选一（同端口，写入配置并重启） | 是 |
+| `gta edit <name> [--image/--cpus/--memory/--pids/--render-node/--device ...] [--enable\|--disable] [--regenerate-key] [--revoke-key KEY_ID]` | 修改环境属性并重启；轮换/吊销 key；签发/吊销 MCP OAuth client | 否 |
+| `gta run [--bridge-only] [--mode bridge\|mcp\|both]` | 启动服务（默认顺带启动所有启用环境）；`--mode` 在 REST bridge 与 MCP 服务之间切换（写入 `state_dir/runtime.toml` 并重启） | 否 |
 | `gta status` | bridge 状态、安装版本漂移提示、隧道状态、每个环境的状态/端口/key 数 | 否 |
-| `gta stop [--envs]` | 停止 bridge（`--envs` 连环境容器一起停） | 是 |
+| `gta stop [--envs]` | 停止 bridge（`--envs` 连环境容器一起停） | 否 |
 | `gta upgrade [--repo DIR] [--no-restart]` | 把当前仓库增量发布到系统 venv（复制安装）并重启 bridge；改依赖时改用 `setup --force-venv` | 是 |
 | `gta tunnel install [--proxy URL]` | 下载安装 cloudflared（GitHub Release 的 deb） | 是 |
 | `gta tunnel login [--force]` | 浏览器登录授权域名（仅固定域名模式需要） | 否 |
@@ -79,9 +79,9 @@ sudo .venv/bin/gta tunnel setup --hostname agent.example.com
 | `both` | ✅ | ✅ | 各走各的，互不影响 |
 
 ```bash
-sudo .venv/bin/gta run --mode both   # 两者同时在线（推荐）
-sudo .venv/bin/gta run --mode mcp    # 只开 MCP
-sudo .venv/bin/gta run --mode bridge # 只开 REST
+.venv/bin/gta run --mode both   # 两者同时在线（推荐）
+.venv/bin/gta run --mode mcp    # 只开 MCP
+.venv/bin/gta run --mode bridge # 只开 REST
 .venv/bin/gta status                 # 查看当前 mode=
 ```
 
@@ -109,7 +109,7 @@ sudo .venv/bin/gta upgrade
 sudo .venv/bin/gta setup --force-venv
 ```
 
-换镜像时：`sudo gta setup --rebuild-image`；改单个环境资源：`sudo gta edit <name> --cpus 4 --memory 8g`。
+换镜像时：`sudo gta setup --rebuild-image`；改单个环境资源：`gta edit <name> --cpus 4 --memory 8g`。
 
 ## 云端调用
 
@@ -137,9 +137,13 @@ agentdev 的 rootless Podman 长效容器（Quadlet + linger 开机自启）
 
 - 容器内 root 在宿主只是专用账户 `agentdev`（无 sudo、无 docker 组），但注意
   本机真实用户若在 docker/sudo 组，其权限与 root 等价——隔离必须落到专用账户；
+- 只有首次 `gta setup`（以及安装系统隧道包或 `upgrade` `/opt` venv）需要 root；日常
+  `new` / `edit` / `run` / `stop` / `status` / `list` 通过 `agentdev` 的 `systemd --user`
+  socket 激活控制通道（`gta-ctl.socket`）通信，服务端以目录 ACL + 内核 `SO_PEERCRED`
+  校验调用者 UID，全程无需 `sudo`；
 - 只挂载该环境的项目目录与缓存卷，不挂家目录、`docker.sock`、ssh-agent；
-- `bridge` 只绑回环，公网入口只经隧道；防线是 Ed25519 签名 + ±300s 时间戳 + nonce 去重；
-- 私钥永不进状态目录（state 里只有公钥与 token 哈希），`list` 可非 root 运行；
+- `bridge` 运行在 `agentdev` 的 `systemd --user` 中且只绑回环，公网入口只经隧道；防线是 Ed25519 签名 + ±300s 时间戳 + nonce 去重；
+- 私钥永不进控制通道与状态目录（调用者本地直接写 0600 私钥，state 里只有公钥与 token 哈希），`list` / `status` 可非 root 运行；
 - GPU 透传不是隔离边界：内核/驱动漏洞仍可越界，显存无 cgroup 上限（靠框架级限制）；
 - 出网默认放行，内网段拦截仍是待决项（见 docs/DEVELOPMENT.md §13）。
 
@@ -151,9 +155,9 @@ agentdev 的 rootless Podman 长效容器（Quadlet + linger 开机自启）
 | `unresolvable CDI devices nvidia.com/gpu=all` | CDI 规范版本与 podman 4.9 不符。`setup` 的补丁脚本自动降级（删 `additionalGids`/`gid`、`cdiVersion: 0.7.0→0.5.0`）并由 path unit 在驱动升级后重打 |
 | `unsupported key 'Memory' in group 'Container'` | podman 4.9 的 Quadlet 不支持；内存限制必须走 `PodmanArgs=--memory=`（模板已处理，回归测试覆盖） |
 | `Unit ... transient or generated` | Quadlet 生成的单元不能 `enable`；自启靠 `[Install] WantedBy`，启动只需 `daemon-reload + start` |
-| execd 401 `invalid or missing header X-EXECD-ACCESS-TOKEN` | bridge 注入 token 与 verifier 不匹配。先 `sudo gta upgrade`（含注入逻辑），再 `sudo gta new <env>`（重算 verifier 为 `sha256(plain)` 并 **restart** 容器） |
+| execd 401 `invalid or missing header X-EXECD-ACCESS-TOKEN` | bridge 注入 token 与 verifier 不匹配。先 `sudo gta upgrade`（含注入逻辑），再 `gta new <env>`（重算 verifier 为 `sha256(plain)` 并 **restart** 容器） |
 | sway `Failed to open '/dev/dri/renderD129': Permission denied` | `agentdev` 不在宿主 DRM 节点 ACL 内。跑 `setup`（udev 规则把节点设 0666）或手动 `chmod 666 /dev/dri/renderD* /dev/dri/card*` |
-| 容器状态显示 `unknown` | 无免密 sudo 时 `gta status` 查不到 podman 状态（正常）；用 `journalctl` 或容器内命令确认 |
+| 容器状态显示 `unknown` | 控制套接字 `gta-ctl.socket` 未启动或当前用户未被 `--ctl-user` 授权。运行一次 `sudo gta setup` 后即可免 sudo 实时查询 |
 | `源码已改动但尚未 upgrade` | 改了仓库但没发布：`sudo gta upgrade` |
 
 ## 开发

@@ -15,8 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from .context import Config, require_root, venv_dir
-from .system import run, systemctl_system
+from .context import Config, agent_pw, require_root, venv_dir
+from .system import run, systemctl_system, systemctl_user
 
 
 def repo_root() -> Path:
@@ -109,7 +109,18 @@ def cmd_upgrade(cfg: Config, args) -> int:
     record_build(venv, src, mode="copy")
 
     if not args.no_restart:
-        systemctl_system("restart", "gemini-task-bridge")
+        legacy = Path("/etc/systemd/system/gemini-task-bridge.service")
+        pw = agent_pw(cfg)
+        if legacy.is_file():
+            print("⚠ 检测到旧版系统服务 /etc/systemd/system/gemini-task-bridge.service，建议运行一次 sudo gta setup 迁移为免 root 模式")
+            systemctl_system("restart", "gemini-task-bridge")
+        elif os.geteuid() == 0 or (pw is not None and os.geteuid() == pw.pw_uid):
+            systemctl_user(cfg, "restart", "gemini-task-bridge.service", check=True)
+            systemctl_user(cfg, "try-restart", "gta-ctl.service")
+        else:
+            from . import ctl
+
+            ctl.call(cfg, "service_restart", {"unit": "gemini-task-bridge"})
 
     info = read_build_info(venv)
     print(f"已更新 {venv}")

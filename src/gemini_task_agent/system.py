@@ -9,12 +9,13 @@ from __future__ import annotations
 import os
 import pwd
 import shlex
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .context import Config, xdg_runtime
+from .context import Config, agent_pw, xdg_runtime
 
 _MANAGER_READY: set[int] = set()
 
@@ -88,14 +89,56 @@ def as_agent(
     """
     pw = pwd.getpwnam(cfg.agent_user)
     rt = xdg_runtime(pw.pw_uid)
-    assignments = [
-        f"XDG_RUNTIME_DIR={rt}",
-        f"DBUS_SESSION_BUS_ADDRESS=unix:path={rt}/bus",
-        f"HOME={pw.pw_dir}",
-    ]
-    assignments += [f"{k}={v}" for k, v in (extra_env or {}).items()]
+    env_map = {
+        "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or rt if os.geteuid() == pw.pw_uid else rt,
+        "DBUS_SESSION_BUS_ADDRESS": (
+            os.environ.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={rt}/bus"
+            if os.geteuid() == pw.pw_uid
+            else f"unix:path={rt}/bus"
+        ),
+        "HOME": os.environ.get("HOME") or pw.pw_dir if os.geteuid() == pw.pw_uid else pw.pw_dir,
+        **(extra_env or {}),
+    }
+    if os.geteuid() == pw.pw_uid:
+        return run(cmd, check=check, env=env_map, stream=stream, inherit=inherit)
+    assignments = [f"{k}={v}" for k, v in env_map.items()]
     sudo = ["sudo", "-n"] if noninteractive else ["sudo"]
     return run([*sudo, "-u", cfg.agent_user, *assignments, *cmd], check=check, stream=stream, inherit=inherit)
+
+
+def ensure_agent_dir(cfg: Config, path: Path, boundary: Path | None = None) -> None:
+    """创建目录；若以 root 运行，同时把新建父目录（不超过边界）归还 agent_user。"""
+    pw = agent_pw(cfg)
+    if pw is None or os.geteuid() != 0:
+        path.mkdir(parents=True, exist_ok=True)
+        return
+
+    agent_home = Path(pw.pw_dir)
+    if boundary is None:
+        if path.is_relative_to(agent_home):
+            boundary = agent_home
+        elif path.is_relative_to(cfg.state_dir):
+            boundary = cfg.state_dir
+
+    never_chown = {Path("/"), Path("/home"), Path("/var/lib")}
+    to_chown: list[Path] = []
+    cur = path
+    while cur not in never_chown:
+        if not cur.exists():
+            to_chown.append(cur)
+        if boundary is not None and (cur == boundary or not cur.is_relative_to(boundary)):
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    if path not in to_chown and path not in never_chown:
+        if boundary is None or path.is_relative_to(boundary):
+            to_chown.append(path)
+
+    path.mkdir(parents=True, exist_ok=True)
+    for d in reversed(to_chown):
+        if d.exists() and d not in never_chown:
+            shutil.chown(d, user=pw.pw_name, group=pw.pw_gid)
 
 
 def ensure_user_manager(cfg: Config) -> None:
@@ -104,9 +147,17 @@ def ensure_user_manager(cfg: Config) -> None:
     uid = pw.pw_uid
     if uid in _MANAGER_READY:
         return
-    unit = f"user@{uid}.service"
-    run(["systemctl", "start", unit])
     private = Path(f"/run/user/{uid}/systemd/private")
+    if private.exists():
+        _MANAGER_READY.add(uid)
+        return
+    unit = f"user@{uid}.service"
+    if os.geteuid() != 0:
+        raise RuntimeError(
+            f"{cfg.agent_user} 的 user manager ({unit}) 未运行（缺少 {private}）。\n"
+            "请先运行一次：sudo gta setup"
+        )
+    run(["systemctl", "start", unit])
     for _ in range(50):
         if private.exists():
             break
@@ -129,14 +180,33 @@ def podman(cfg: Config, *args: str, check: bool = False) -> Result:
     return as_agent(cfg, ["podman", *args], check=check)
 
 
+def containers_state(cfg: Config, names: list[str]) -> dict[str, str]:
+    """批量查询容器状态，一次 podman inspect 覆盖多个环境。"""
+    if not names:
+        return {}
+    res = as_agent(
+        cfg,
+        ["podman", "inspect", "--format", "{{.Name}}\t{{.State.Status}}", *names],
+        noninteractive=True,
+    )
+    states: dict[str, str] = {}
+    for line in res.out.splitlines():
+        if "\t" not in line:
+            continue
+        cname, status = line.split("\t", 1)
+        cname = cname.strip().lstrip("/")
+        if cname:
+            states[cname] = status.strip() or "unknown"
+    err = (res.err or "").lower()
+    no_sudo = not res.ok and ("password" in err or "sudo" in err or "terminal" in err)
+    for name in names:
+        if name not in states:
+            states[name] = "unknown" if no_sudo else "absent"
+    return states
+
+
 def container_state(cfg: Config, name: str) -> str:
-    res = as_agent(cfg, ["podman", "inspect", "--format", "{{.State.Status}}", name], noninteractive=True)
-    if not res.ok:
-        err = (res.err or "").lower()
-        if "password" in err or "sudo" in err or "terminal" in err:
-            return "unknown"  # 无免密 sudo，无法查询
-        return "absent"
-    return res.out.strip() or "unknown"
+    return containers_state(cfg, [name]).get(name, "unknown")
 
 
 def systemctl_system(*args: str, check: bool = False) -> Result:

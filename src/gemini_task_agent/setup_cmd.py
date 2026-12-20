@@ -13,13 +13,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .context import Config, config_path, invoking_user, require_root, venv_dir
-from .system import run
+from .context import Config, agent_pw, config_path, invoking_user, require_root, venv_dir
+from .system import ensure_agent_dir, run, systemctl_user
 
 CDI_SCRIPT = Path("/usr/local/bin/nvidia-cdi-podman-fix")
 CDI_SERVICE = Path("/etc/systemd/system/nvidia-cdi-podman-fix.service")
 CDI_PATH_UNIT = Path("/etc/systemd/system/nvidia-cdi-podman-fix.path")
-BRIDGE_UNIT = Path("/etc/systemd/system/gemini-task-bridge.service")
+LEGACY_BRIDGE_UNIT = Path("/etc/systemd/system/gemini-task-bridge.service")
 DRI_RULE = Path("/etc/udev/rules.d/70-gta-dri.rules")
 
 
@@ -42,6 +42,8 @@ class Setup:
         rebuild_image: bool = False,
         build_proxy: str = "",
         apt_mirror: str = "",
+        ctl_users: list[str] | None = None,
+        no_restart: bool = False,
     ):
         self.cfg = cfg
         self.dry_run = dry_run
@@ -51,6 +53,13 @@ class Setup:
         self.rebuild_image = rebuild_image
         self.build_proxy = build_proxy or self.cfg.build_proxy
         self.apt_mirror = apt_mirror or self.cfg.apt_mirror
+        self.no_restart = no_restart
+        users: list[str] = []
+        for u in [*cfg.ctl_users, *(ctl_users or []), invoking_user().pw_name]:
+            u = (u or "").strip()
+            if u and u != "root" and u not in users:
+                users.append(u)
+        self.ctl_users: tuple[str, ...] = tuple(users)
         self.steps: list[Step] = []
 
     def record(self, name: str, changed: bool, message: str = "") -> None:
@@ -84,6 +93,7 @@ class Setup:
         self.ensure_venv()
         self.ensure_image()
         self.ensure_bridge_unit()
+        self.ensure_ctl_units()
         self.summary()
         return 0
 
@@ -173,20 +183,53 @@ class Setup:
         self.record("DRM 节点权限", changed or applied_now,
                     "0666，agentdev 容器可打开 GPU render node" if (changed or applied_now) else "已是 0666")
 
+    def _ensure_ctl_dir_perms(self) -> bool:
+        d = self.cfg.ctl_dir
+        has_setfacl = bool(shutil.which("setfacl"))
+        has_getfacl = bool(shutil.which("getfacl"))
+        if self.dry_run:
+            if not d.is_dir():
+                return True
+            if has_setfacl and has_getfacl:
+                acl = run(["getfacl", "-p", "-c", str(d)]).out
+                return any(f"user:{u}:--x" not in acl for u in self.ctl_users)
+            return False
+
+        before_mode = d.stat().st_mode & 0o777
+        before_acl = run(["getfacl", "-p", "-c", str(d)]).out if has_getfacl else ""
+        shutil.chown(d, user=self.cfg.agent_user)
+        if has_setfacl:
+            d.chmod(0o700)
+            run(["setfacl", "-b", str(d)], check=True)
+            for u in self.ctl_users:
+                run(["setfacl", "-m", f"u:{u}:x", str(d)], check=True)
+        else:
+            d.chmod(0o755)
+        after_mode = d.stat().st_mode & 0o777
+        after_acl = run(["getfacl", "-p", "-c", str(d)]).out if has_getfacl else ""
+        return before_mode != after_mode or before_acl != after_acl
+
     def ensure_state_dirs(self) -> None:
         name = self.cfg.agent_user
         changed = False
-        for d in (self.cfg.state_dir, self.cfg.envs_dir, self.cfg.bridge_dir):
+        for d in (self.cfg.state_dir, self.cfg.envs_dir, self.cfg.bridge_dir, self.cfg.ctl_dir):
             if d.is_dir():
                 continue
             if not self.dry_run:
                 d.mkdir(parents=True, exist_ok=True)
                 shutil.chown(d, user=name)
-                d.chmod(0o755 if d != self.cfg.bridge_dir else 0o750)
+                if d == self.cfg.bridge_dir:
+                    d.chmod(0o750)
+                elif d == self.cfg.ctl_dir:
+                    d.chmod(0o700)
+                else:
+                    d.chmod(0o755)
             changed = True
+        changed |= self._ensure_ctl_dir_perms()
         self.record("状态目录", changed, str(self.cfg.state_dir))
 
     def ensure_config(self) -> None:
+        ctl_users_toml = ", ".join(f'"{u}"' for u in self.ctl_users)
         text = (
             f'agent_user = "{self.cfg.agent_user}"\n'
             f'image = "{self.cfg.image}"\n'
@@ -204,6 +247,7 @@ class Setup:
             f'tunnel_mode = "{self.cfg.tunnel_mode}"\n'
             f'tunnel_proxy = "{self.cfg.tunnel_proxy}"\n'
             f'service_mode = "{self.cfg.service_mode}"\n'
+            f"ctl_users = [{ctl_users_toml}]\n"
         )
         self.record(f"配置 {config_path()}", self._write(config_path(), text))
 
@@ -234,10 +278,38 @@ class Setup:
     def ensure_venv(self) -> None:
         # 默认"复制安装"：bridge 的 venv 自包含，仓库移动/删除不影响服务，
         # 也不要求 agent_user 能读仓库目录。--editable 仅供开发调试。
+        from . import upgrade
+
         venv = venv_dir()
+        src_root = Path(__file__).resolve().parents[2]
         mode = "editable" if self.editable else "copy"
         if venv.is_dir() and not self.force_venv:
-            self.record("bridge venv", False, f"{venv} ({mode})")
+            info = upgrade.read_build_info(venv)
+            sp = upgrade.site_packages(venv)
+            eff_mode = "editable" if (info.get("mode") == "editable" or self.editable) else mode
+            if info.get("mode") == "editable" or self.editable:
+                has_ctl = (Path(info.get("source") or src_root) / "src/gemini_task_agent/ctl_server.py").is_file()
+            else:
+                has_ctl = sp is not None and (sp / "gemini_task_agent/ctl_server.py").is_file()
+            stale = upgrade.drift(self.cfg)["stale"]
+            if not stale and has_ctl:
+                self.record("bridge venv", False, f"{venv} ({eff_mode})")
+                return
+            if self.dry_run:
+                self.record("bridge venv", True, f"将增量更新 ({eff_mode})")
+                return
+            inc_args = [
+                str(venv / "bin/pip"), "install", "-q",
+                "--no-deps", "--force-reinstall", "--upgrade",
+            ]
+            if eff_mode == "editable":
+                inc_args.append("-e")
+            inc_args.append(f"{src_root}[bridge]")
+            res = run(inc_args)
+            if not res.ok:
+                raise RuntimeError(f"bridge venv 增量更新失败:\n{res.err.strip()}")
+            upgrade.record_build(venv, src_root, mode=eff_mode)
+            self.record("bridge venv", True, f"{venv} (已增量更新)")
             return
         if self.dry_run:
             self.record("bridge venv", True, f"将重建 ({mode})")
@@ -246,7 +318,6 @@ class Setup:
             shutil.rmtree(venv)
         venv.parent.mkdir(parents=True, exist_ok=True)
         run(["python3", "-m", "venv", str(venv)], check=True)
-        src_root = Path(__file__).resolve().parents[2]
         args = [str(venv / "bin/pip"), "install", "-q"]
         if self.editable:
             args.append("-e")
@@ -255,9 +326,7 @@ class Setup:
         if not res.ok:
             print(res.err, file=sys.stderr)
         else:
-            from .upgrade import record_build
-
-            record_build(venv, src_root, mode=mode)
+            upgrade.record_build(venv, src_root, mode=mode)
         self.record("bridge venv", True, f"{venv} ({mode})")
 
     def ensure_image(self) -> None:
@@ -320,7 +389,44 @@ class Setup:
             raise RuntimeError(f"镜像 {tag} 构建失败，setup 中止")
         self.record(f"镜像 {tag}", True, "已构建")
 
+    def _agent_home(self) -> Path:
+        if (pw := agent_pw(self.cfg)) is not None:
+            return Path(pw.pw_dir)
+        return Path("/home") / self.cfg.agent_user
+
+    def _write_agent_unit(self, path: Path, content: str) -> bool:
+        if path.is_file() and path.read_text() == content:
+            if not self.dry_run and (pw := agent_pw(self.cfg)) is not None:
+                path.chmod(0o644)
+                shutil.chown(path, user=pw.pw_name, group=pw.pw_gid)
+            return False
+        if self.dry_run:
+            return True
+        ensure_agent_dir(self.cfg, path.parent)
+        path.write_text(content)
+        path.chmod(0o644)
+        if (pw := agent_pw(self.cfg)) is not None:
+            shutil.chown(path, user=pw.pw_name, group=pw.pw_gid)
+        return True
+
     def ensure_bridge_unit(self) -> None:
+        migrated = False
+        was_active = False
+        if LEGACY_BRIDGE_UNIT.is_file():
+            was_active = run(["systemctl", "is-active", "gemini-task-bridge"]).out.strip() == "active"
+            if was_active and self.no_restart:
+                self.record(
+                    "bridge 服务",
+                    False,
+                    "保持旧版系统服务运行（--no-restart，不中断在用环境；空闲后再跑 sudo gta setup 完成迁移）",
+                )
+                return
+            if not self.dry_run:
+                run(["systemctl", "disable", "--now", "gemini-task-bridge"])
+                LEGACY_BRIDGE_UNIT.unlink(missing_ok=True)
+                run(["systemctl", "daemon-reload"])
+            migrated = True
+
         mounts = ""
         if self.editable:
             mounts = f"RequiresMountsFor={Path(__file__).resolve().parents[2]}\n"
@@ -328,23 +434,66 @@ class Setup:
             "[Unit]\nDescription=Gemini Task bridge\nAfter=network-online.target\n"
             f"{mounts}\n"
             "[Service]\nType=simple\n"
-            f"User={self.cfg.agent_user}\n"
             f"Environment=GTA_CONFIG={config_path()}\n"
             f"ExecStart={venv_dir()}/bin/python -m gemini_task_agent.bridge\n"
             "Restart=on-failure\nRestartSec=2\n\n"
-            "[Install]\nWantedBy=multi-user.target\n"
+            "[Install]\nWantedBy=default.target\n"
         )
-        changed = self._write(BRIDGE_UNIT, text)
-        if changed and not self.dry_run:
-            run(["systemctl", "daemon-reload"])
-            run(["systemctl", "enable", "gemini-task-bridge"])
-        self.record("bridge 服务", changed)
+        user_unit = self._agent_home() / ".config/systemd/user/gemini-task-bridge.service"
+        changed = self._write_agent_unit(user_unit, text)
+        if not self.dry_run:
+            enabled = systemctl_user(self.cfg, "is-enabled", "gemini-task-bridge.service").ok
+            if changed or migrated or not enabled:
+                systemctl_user(self.cfg, "daemon-reload", check=True)
+                systemctl_user(self.cfg, "enable", "gemini-task-bridge.service", check=True)
+            if was_active:
+                systemctl_user(self.cfg, "start", "gemini-task-bridge.service", check=True)
+            elif changed and not self.no_restart:
+                systemctl_user(self.cfg, "try-restart", "gemini-task-bridge.service")
+        msg = "user systemd（已从系统服务迁移）" if migrated else "user systemd"
+        self.record("bridge 服务", changed or migrated, msg)
+
+    def ensure_ctl_units(self) -> None:
+        unit_dir = self._agent_home() / ".config/systemd/user"
+        sock_unit = unit_dir / "gta-ctl.socket"
+        svc_unit = unit_dir / "gta-ctl.service"
+
+        sock_text = (
+            "[Unit]\nDescription=Gemini Task local control socket\n\n"
+            "[Socket]\n"
+            f"ListenStream={self.cfg.ctl_socket}\n"
+            "SocketMode=0666\n"
+            "RemoveOnStop=yes\n\n"
+            "[Install]\nWantedBy=sockets.target\n"
+        )
+        svc_text = (
+            "[Unit]\nDescription=Gemini Task local control daemon\n"
+            "Requires=gta-ctl.socket\n"
+            "After=gta-ctl.socket\n\n"
+            "[Service]\nType=simple\n"
+            f"Environment=GTA_CONFIG={config_path()}\n"
+            f"ExecStart={venv_dir()}/bin/python -m gemini_task_agent.ctl_server\n"
+            "TimeoutStopSec=10\n"
+        )
+        sock_changed = self._write_agent_unit(sock_unit, sock_text)
+        svc_changed = self._write_agent_unit(svc_unit, svc_text)
+        if not self.dry_run:
+            sock_active = systemctl_user(self.cfg, "is-active", "gta-ctl.socket").out.strip() == "active"
+            sock_enabled = systemctl_user(self.cfg, "is-enabled", "gta-ctl.socket").ok
+            if sock_changed or svc_changed or not sock_active or not sock_enabled:
+                systemctl_user(self.cfg, "daemon-reload", check=True)
+                systemctl_user(self.cfg, "enable", "--now", "gta-ctl.socket", check=True)
+            if sock_changed:
+                systemctl_user(self.cfg, "restart", "gta-ctl.socket", check=True)
+            if svc_changed and not self.no_restart:
+                systemctl_user(self.cfg, "try-restart", "gta-ctl.service")
+        self.record("本地控制套接字", sock_changed or svc_changed, str(self.cfg.ctl_socket))
 
     def summary(self) -> None:
         changed = sum(1 for s in self.steps if s.changed)
         print(f"\n完成：{len(self.steps)} 项检查，{changed} 项变更。")
         if any(s.changed for s in self.steps):
-            print("接下来：sudo gta new <name>  然后  sudo gta run")
+            print("接下来：gta new <name>  然后  gta run")
 
 
 def cmd_setup(cfg: Config, args) -> int:
@@ -359,5 +508,7 @@ def cmd_setup(cfg: Config, args) -> int:
         rebuild_image=getattr(args, "rebuild_image", False),
         build_proxy=getattr(args, "build_proxy", "") or "",
         apt_mirror=getattr(args, "apt_mirror", "") or "",
+        ctl_users=getattr(args, "ctl_user", []) or [],
+        no_restart=getattr(args, "no_restart", False),
     )
     return setup.run_all()
